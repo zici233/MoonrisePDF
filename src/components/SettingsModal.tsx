@@ -15,6 +15,13 @@ import {
 import { useAppStore } from "../store/useAppStore";
 import { PROVIDER_PRESETS, getProviderPreset, type ProviderPreset } from "../lib/providers";
 import { fetchProviderModels, streamChatCompletion } from "../lib/platform";
+import {
+  APP_VERSION,
+  checkLatestRelease,
+  loadUpdatePrefs,
+  saveUpdatePrefs,
+  type ReleaseInfo,
+} from "../lib/updateChecker";
 import type { LLMConfig } from "../types";
 
 const CATEGORIES: Array<{ id: ProviderPreset["category"]; label: string }> = [
@@ -23,7 +30,11 @@ const CATEGORIES: Array<{ id: ProviderPreset["category"]; label: string }> = [
   { id: "local", label: "本地与自定义" },
 ];
 
-export const SettingsModal: React.FC = () => {
+interface SettingsModalProps {
+  onUpdateAvailable?: (release: ReleaseInfo) => void;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({ onUpdateAvailable }) => {
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const llmConfig = useAppStore((s) => s.llmConfig);
@@ -39,6 +50,13 @@ export const SettingsModal: React.FC = () => {
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchModelsError, setFetchModelsError] = useState<string | null>(null);
+  const [autoCheckUpdate, setAutoCheckUpdate] = useState<boolean>(
+    () => loadUpdatePrefs().autoCheck
+  );
+  const [updateCheckState, setUpdateCheckState] = useState<{
+    status: "idle" | "checking" | "latest" | "error";
+    message?: string;
+  }>({ status: "idle" });
 
   useEffect(() => {
     if (settingsOpen) {
@@ -47,6 +65,8 @@ export const SettingsModal: React.FC = () => {
       setFetchedModels([]);
       setFetchModelsError(null);
       setShowKey(false);
+      setAutoCheckUpdate(loadUpdatePrefs().autoCheck);
+      setUpdateCheckState({ status: "idle" });
     }
   }, [settingsOpen, llmConfig]);
 
@@ -142,6 +162,31 @@ export const SettingsModal: React.FC = () => {
         status: "error",
         message: msg.slice(0, 140),
       });
+    }
+  };
+
+  const handleToggleAutoCheckUpdate = (checked: boolean) => {
+    setAutoCheckUpdate(checked);
+    saveUpdatePrefs({ autoCheck: checked });
+  };
+
+  const handleManualCheckUpdate = async () => {
+    setUpdateCheckState({ status: "checking", message: "正在检查新版本..." });
+    try {
+      const res = await checkLatestRelease();
+      if (res.hasUpdate && res.latest) {
+        setUpdateCheckState({ status: "idle" });
+        setSettingsOpen(false);
+        onUpdateAvailable?.(res.latest);
+      } else {
+        setUpdateCheckState({
+          status: "latest",
+          message: `当前已是最新版本 (v${res.currentVersion})`,
+        });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateCheckState({ status: "error", message: msg.slice(0, 100) });
     }
   };
 
@@ -395,6 +440,56 @@ export const SettingsModal: React.FC = () => {
             />
             <span>开启右侧边栏后，自动流式翻译当前正在阅读的页面</span>
           </label>
+
+          {/* Optional release update check */}
+          <div
+            className="pt-2.5 border-t space-y-2"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoCheckUpdate}
+                  onChange={(e) => handleToggleAutoCheckUpdate(e.target.checked)}
+                  className="rounded accent-blue-600"
+                />
+                <span>启动时自动检查 GitHub 新版本更新</span>
+              </label>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="font-mono text-[11px] opacity-55">v{APP_VERSION}</span>
+                <button
+                  type="button"
+                  disabled={updateCheckState.status === "checking"}
+                  onClick={handleManualCheckUpdate}
+                  className="px-2.5 py-1 rounded-md border hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  {updateCheckState.status === "checking" ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3 h-3" />
+                  )}
+                  检查更新
+                </button>
+              </div>
+            </div>
+
+            {updateCheckState.status !== "idle" && updateCheckState.message && (
+              <div
+                className={`text-[11px] ${
+                  updateCheckState.status === "latest"
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : updateCheckState.status === "error"
+                    ? "text-red-500"
+                    : "opacity-70"
+                }`}
+              >
+                {updateCheckState.message}
+              </div>
+            )}
+          </div>
 
           {/* Connection test feedback */}
           {testState.status !== "idle" && (

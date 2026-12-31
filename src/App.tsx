@@ -7,9 +7,15 @@ import { PdfViewer } from "./components/PdfViewer";
 import { AiSidebar } from "./components/AiSidebar";
 import { EmptyState } from "./components/EmptyState";
 import { SettingsModal } from "./components/SettingsModal";
+import { UpdateModal } from "./components/UpdateModal";
 import { useAppStore } from "./store/useAppStore";
 import { computePdfHash } from "./lib/fileHash";
 import { abortAllLLMRequests } from "./lib/llmClient";
+import {
+  checkLatestRelease,
+  loadUpdatePrefs,
+  type ReleaseInfo,
+} from "./lib/updateChecker";
 import { detectOutlineFromPdf } from "./lib/outlineDetector";
 import {
   getLaunchPdfFile,
@@ -63,6 +69,7 @@ export const App: React.FC = () => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [loadingPdf, setLoadingPdf] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [availableRelease, setAvailableRelease] = useState<ReleaseInfo | null>(null);
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
   const outlineAbortRef = useRef<AbortController | null>(null);
 
@@ -220,6 +227,33 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  // Optional silent check for new GitHub Release after startup
+  useEffect(() => {
+    const prefs = loadUpdatePrefs();
+    if (!prefs.autoCheck) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      checkLatestRelease(controller.signal)
+        .then((res) => {
+          if (
+            res.hasUpdate &&
+            res.latest &&
+            res.latest.version !== loadUpdatePrefs().ignoredVersion
+          ) {
+            setAvailableRelease(res.latest);
+          }
+        })
+        .catch(() => {
+          // Silent failure on network / API rate limit
+        });
+    }, 2500);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, []);
+
   // Allow dropping a new PDF anywhere on the app window
   const handleWindowDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -268,7 +302,11 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      <SettingsModal />
+      <SettingsModal onUpdateAvailable={setAvailableRelease} />
+      <UpdateModal
+        release={availableRelease}
+        onClose={() => setAvailableRelease(null)}
+      />
     </div>
   );
 };
