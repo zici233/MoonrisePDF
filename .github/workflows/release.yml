@@ -1,0 +1,59 @@
+name: Release Windows Desktop App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and publish Tauri release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseName: "MoonrisePDF v__VERSION__"
+          releaseBody: |
+            ## MoonrisePDF v__VERSION__
+
+            ### 下载与安装
+            - 下载下方 Windows 安装包（推荐 `.exe` NSIS 安装包，或 `.msi` 安装包）双击即可安装，无需配置任何运行环境。
+            - 首次运行若出现 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

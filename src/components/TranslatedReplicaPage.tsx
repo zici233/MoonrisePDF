@@ -1,0 +1,150 @@
+import React from "react";
+import ReactMarkdown from "react-markdown";
+import remarkMath from "remark-math";
+import remarkGfm from "remark-gfm";
+import rehypeKatex from "rehype-katex";
+import { Loader2, RefreshCw } from "lucide-react";
+import { useAppStore } from "../store/useAppStore";
+import { translateSingleBlock } from "../lib/llmClient";
+
+interface TranslatedReplicaPageProps {
+  pageNumber: number;
+  isNearViewport: boolean;
+  registerPageEl: (pageNumber: number, el: HTMLDivElement | null) => void;
+  registerBlockEl: (blockId: string, el: HTMLDivElement | null) => void;
+}
+
+export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React.memo(
+  ({ pageNumber, isNearViewport, registerPageEl, registerBlockEl }) => {
+    const rawBlocks = useAppStore((s) => s.pageBlocks[pageNumber]);
+    const translations = useAppStore((s) => s.translations);
+    const hoveredBlockId = useAppStore((s) => s.hoveredBlockId);
+    const focusedBlockId = useAppStore((s) => s.focusedBlockId);
+    const setHoveredBlockId = useAppStore((s) => s.setHoveredBlockId);
+    const setFocusedBlockId = useAppStore((s) => s.setFocusedBlockId);
+
+    // Only display clean prose (headings, paragraphs, captions); ignore table/figure internals & raw math
+    const blocks = rawBlocks?.filter(
+      (b) => b.kind === "heading" || b.kind === "paragraph" || b.kind === "caption"
+    );
+
+    return (
+      <article
+        ref={(el) => registerPageEl(pageNumber, el as HTMLDivElement | null)}
+        data-replica-page={pageNumber}
+        className="mx-auto my-4 w-full max-w-[760px] rounded-md border shadow-sm transition-colors"
+        style={{
+          backgroundColor: "var(--bg-surface)",
+          borderColor: "var(--border-subtle)",
+          color: "var(--text-primary)",
+        }}
+      >
+        {/* Clean Document-Flow Content (Zero Overlap, Zero Clipping, Zero Table/Image Noise) */}
+        <div
+          className="px-8 py-6 space-y-3.5 select-text"
+          style={{
+            fontFamily:
+              '"PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif',
+          }}
+        >
+          {!blocks || blocks.length === 0 ? (
+            <div className="py-12 text-center text-xs opacity-50">
+              {isNearViewport
+                ? "正在解析本页正文（或本页仅含图表）..."
+                : `第 ${pageNumber} 页`}
+            </div>
+          ) : (
+            blocks.map((block) => {
+              const rawEntry = translations[block.id];
+              // Guard against stale cache from earlier layout versions
+              const entry = rawEntry && rawEntry.sourceText === block.text ? rawEntry : undefined;
+              const translated = entry?.translatedText?.trim();
+              const isHovered = hoveredBlockId === block.id;
+              const isFocused = focusedBlockId === block.id;
+              const isStreaming = entry?.status === "streaming";
+              const isQueued = entry?.status === "queued";
+
+              const highlightClass = isFocused
+                ? "ring-2 ring-blue-500/70 bg-blue-500/6"
+                : isHovered
+                ? "ring-1 ring-blue-400/60 bg-blue-500/4"
+                : "hover:bg-slate-500/4";
+
+              // Structural typography & semantic color hierarchy based on content role
+              const typographyClass =
+                block.kind === "heading"
+                  ? block.headingLevel === 1
+                    ? "text-[18.5px] font-bold leading-[1.4] text-slate-900 dark:text-slate-50 mt-2.5 pb-1 border-b border-slate-200/70 dark:border-slate-700/70"
+                    : block.headingLevel === 3
+                    ? "text-[14.5px] font-semibold leading-[1.5] text-slate-800 dark:text-slate-200 mt-1"
+                    : "text-[16px] font-semibold leading-[1.45] text-blue-950 dark:text-blue-200 mt-1.5"
+                  : block.kind === "caption"
+                  ? "text-[12.5px] leading-[1.65] text-slate-500 dark:text-slate-400 border-l-2 border-blue-400/50 pl-3"
+                  : block.isFootnote
+                  ? "text-[12px] leading-[1.62] text-slate-500 dark:text-slate-400"
+                  : "text-[14px] leading-[1.82] text-slate-800 dark:text-slate-200 text-justify";
+
+              return (
+                <div
+                  key={block.id}
+                  ref={(el) => registerBlockEl(block.id, el)}
+                  onMouseEnter={() => setHoveredBlockId(block.id)}
+                  onMouseLeave={() => setHoveredBlockId(null)}
+                  onClick={() => setFocusedBlockId(block.id)}
+                  className={`group relative rounded-md pl-2.5 pr-7 py-1.5 -mx-2.5 transition-all cursor-pointer ${highlightClass}`}
+                >
+                  {translated ? (
+                    <div
+                      className={`replica-markdown ${typographyClass} ${
+                        block.align === "center" ? "text-center" : ""
+                      }`}
+                    >
+                      <ReactMarkdown
+                        remarkPlugins={[remarkMath, remarkGfm]}
+                        rehypePlugins={[rehypeKatex]}
+                      >
+                        {translated}
+                      </ReactMarkdown>
+                    </div>
+                  ) : isStreaming || isQueued ? (
+                    <div className="flex items-center gap-2 text-xs opacity-60 py-1">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500 shrink-0" />
+                      <span className="truncate">{block.text}</span>
+                    </div>
+                  ) : (
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFocusedBlockId(block.id);
+                        translateSingleBlock(block, false);
+                      }}
+                      title="点击立即翻译此段"
+                      className="text-[13px] leading-[1.7] opacity-55 hover:opacity-85 transition-opacity"
+                    >
+                      {block.text}
+                    </div>
+                  )}
+
+                  {/* Subtle hover re-translate button in reserved right gutter */}
+                  {translated && !isStreaming && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        translateSingleBlock(block, true);
+                      }}
+                      title="重新翻译此段"
+                      className="opacity-0 group-hover:opacity-75 hover:!opacity-100 absolute right-1.5 top-1.5 p-1 rounded bg-slate-200/80 dark:bg-slate-700/80 transition-opacity cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </article>
+    );
+  }
+);
