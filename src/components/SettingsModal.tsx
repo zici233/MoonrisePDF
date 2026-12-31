@@ -114,6 +114,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onUpdateAvailable 
   };
 
   const handleFetchModels = async () => {
+    if (activePreset?.requiresKey && !draft.apiKey.trim()) {
+      setFetchModelsError("请先填写 API Key 再拉取模型列表");
+      return;
+    }
     setFetchingModels(true);
     setFetchModelsError(null);
     try {

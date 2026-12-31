@@ -321,7 +321,42 @@ export async function streamChatCompletion(
     "Content-Type": "application/json",
   };
 
-  let requestBody: Record<string, unknown>;
+  const modelLower = config.model.toLowerCase();
+  const omitTempInitially =
+    modelLower.startsWith("o1") ||
+    modelLower.startsWith("o3") ||
+    modelLower.startsWith("o4") ||
+    modelLower.startsWith("gpt-5") ||
+    modelLower.includes("kimi-k2.5") ||
+    modelLower.includes("deepseek-reasoner");
+
+  const buildRequestBody = (includeTemp: boolean): Record<string, unknown> => {
+    if (protocol === "anthropic") {
+      const systemMsg = messages
+        .filter((m) => m.role === "system")
+        .map((m) => m.content)
+        .join("\n\n");
+      const nonSystem = messages
+        .filter((m) => m.role !== "system")
+        .map((m) => ({ role: m.role, content: m.content }));
+
+      return {
+        model: config.model,
+        max_tokens: 4096,
+        ...(includeTemp ? { temperature: config.temperature } : {}),
+        stream: true,
+        ...(systemMsg ? { system: systemMsg } : {}),
+        messages: nonSystem,
+      };
+    }
+
+    return {
+      model: config.model,
+      messages,
+      ...(includeTemp ? { temperature: config.temperature } : {}),
+      stream: true,
+    };
+  };
 
   if (protocol === "anthropic") {
     if (config.apiKey.trim()) {
@@ -329,45 +364,43 @@ export async function streamChatCompletion(
     }
     headers["anthropic-version"] = "2023-06-01";
     headers["anthropic-dangerous-direct-browser-access"] = "true";
-
-    const systemMsg = messages
-      .filter((m) => m.role === "system")
-      .map((m) => m.content)
-      .join("\n\n");
-    const nonSystem = messages
-      .filter((m) => m.role !== "system")
-      .map((m) => ({ role: m.role, content: m.content }));
-
-    requestBody = {
-      model: config.model,
-      max_tokens: 4096,
-      temperature: config.temperature,
-      stream: true,
-      ...(systemMsg ? { system: systemMsg } : {}),
-      messages: nonSystem,
-    };
-  } else {
-    if (config.apiKey.trim()) {
-      headers["Authorization"] = `Bearer ${config.apiKey.trim()}`;
-    }
-    requestBody = {
-      model: config.model,
-      messages,
-      temperature: config.temperature,
-      stream: true,
-    };
+  } else if (config.apiKey.trim()) {
+    headers["Authorization"] = `Bearer ${config.apiKey.trim()}`;
   }
 
-  const response = await fetch(endpoint, {
+  let includeTemp = !omitTempInitially;
+  let response = await fetch(endpoint, {
     method: "POST",
     headers,
     signal,
-    body: JSON.stringify(requestBody),
+    body: JSON.stringify(buildRequestBody(includeTemp)),
   });
 
   if (!response.ok) {
     const errText = await response.text().catch(() => "");
-    throw new Error(`API 请求失败 (${response.status}): ${errText.slice(0, 220) || response.statusText}`);
+    if (
+      includeTemp &&
+      response.status === 400 &&
+      errText.toLowerCase().includes("temperature")
+    ) {
+      includeTemp = false;
+      response = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        signal,
+        body: JSON.stringify(buildRequestBody(false)),
+      });
+      if (!response.ok) {
+        const retryErr = await response.text().catch(() => "");
+        throw new Error(
+          `API 请求失败 (${response.status}): ${retryErr.slice(0, 220) || response.statusText}`
+        );
+      }
+    } else {
+      throw new Error(
+        `API 请求失败 (${response.status}): ${errText.slice(0, 220) || response.statusText}`
+      );
+    }
   }
 
   const reader = response.body?.getReader();

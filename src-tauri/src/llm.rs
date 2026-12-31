@@ -65,79 +65,105 @@ impl StreamManager {
 
         let is_anthropic = protocol == "anthropic";
 
-        let mut req = self
-            .client
-            .post(&endpoint)
-            .header("Content-Type", "application/json");
+        let model_lower = model.to_lowercase();
+        let omit_temp_initially = model_lower.starts_with("o1")
+            || model_lower.starts_with("o3")
+            || model_lower.starts_with("o4")
+            || model_lower.starts_with("gpt-5")
+            || model_lower.contains("kimi-k2.5")
+            || model_lower.contains("deepseek-reasoner");
 
-        let body = if is_anthropic {
-            if !api_key.trim().is_empty() {
-                req = req.header("x-api-key", api_key.trim());
-            }
-            req = req.header("anthropic-version", "2023-06-01");
+        let build_body = |include_temp: bool| -> serde_json::Value {
+            if is_anthropic {
+                let system_text: String = messages
+                    .iter()
+                    .filter(|m| m.role == "system")
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let non_system: Vec<&ChatMessagePayload> =
+                    messages.iter().filter(|m| m.role != "system").collect();
 
-            let system_text: String = messages
-                .iter()
-                .filter(|m| m.role == "system")
-                .map(|m| m.content.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            let non_system: Vec<&ChatMessagePayload> =
-                messages.iter().filter(|m| m.role != "system").collect();
-
-            if system_text.is_empty() {
-                serde_json::json!({
+                let mut obj = serde_json::json!({
                     "model": model,
                     "max_tokens": 4096,
-                    "temperature": temperature,
                     "stream": true,
                     "messages": non_system
-                })
+                });
+                if include_temp {
+                    obj["temperature"] = serde_json::json!(temperature);
+                }
+                if !system_text.is_empty() {
+                    obj["system"] = serde_json::json!(system_text);
+                }
+                obj
             } else {
-                serde_json::json!({
+                let mut obj = serde_json::json!({
                     "model": model,
-                    "max_tokens": 4096,
-                    "temperature": temperature,
-                    "stream": true,
-                    "system": system_text,
-                    "messages": non_system
-                })
+                    "messages": messages,
+                    "stream": true
+                });
+                if include_temp {
+                    obj["temperature"] = serde_json::json!(temperature);
+                }
+                obj
             }
-        } else {
-            if !api_key.trim().is_empty() {
+        };
+
+        let build_req = |body: &serde_json::Value| {
+            let mut req = self
+                .client
+                .post(&endpoint)
+                .header("Content-Type", "application/json");
+            if is_anthropic {
+                if !api_key.trim().is_empty() {
+                    req = req.header("x-api-key", api_key.trim());
+                }
+                req = req.header("anthropic-version", "2023-06-01");
+            } else if !api_key.trim().is_empty() {
                 req = req.header("Authorization", format!("Bearer {}", api_key.trim()));
             }
-            serde_json::json!({
-                "model": model,
-                "messages": messages,
-                "temperature": temperature,
-                "stream": true
-            })
+            req.json(body)
         };
 
-        let send_fut = req.json(&body).send();
-        let res = tokio::select! {
-            _ = &mut cancel_rx => {
-                self.cleanup(&request_id);
-                return Err("已取消请求".into());
-            }
-            result = send_fut => {
-                match result {
-                    Ok(r) => r,
-                    Err(e) => {
-                        self.cleanup(&request_id);
-                        return Err(format!("网络请求失败: {}", e));
+        let mut include_temp = !omit_temp_initially;
+        let res = loop {
+            let body = build_body(include_temp);
+            let send_fut = build_req(&body).send();
+            let resp = tokio::select! {
+                _ = &mut cancel_rx => {
+                    self.cleanup(&request_id);
+                    return Err("已取消请求".into());
+                }
+                result = send_fut => {
+                    match result {
+                        Ok(r) => r,
+                        Err(e) => {
+                            self.cleanup(&request_id);
+                            return Err(format!("网络请求失败: {}", e));
+                        }
                     }
                 }
-            }
-        };
+            };
 
-        if !res.status().is_success() {
-            let status = res.status();
-            let err_body = res.text().await.unwrap_or_default();
+            if resp.status().is_success() {
+                break resp;
+            }
+
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            if include_temp
+                && status.as_u16() == 400
+                && err_body.to_lowercase().contains("temperature")
+            {
+                // Auto-retry once without temperature for models that enforce default temperature
+                include_temp = false;
+                continue;
+            }
+
             self.cleanup(&request_id);
             return Err(format!("API 错误 ({}): {}", status, err_body));
-        }
+        };
 
         let mut stream = res.bytes_stream();
         // Buffer raw bytes until '\n' so multi-byte UTF-8 CJK characters split across TCP chunks never corrupt
