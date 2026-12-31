@@ -38,7 +38,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({ onOpenFile, onDropPdf })
         }`}
       >
         <img
-          src="/icon.png"
+          src="./icon.png"
           alt="MoonrisePDF"
           className="w-16 h-16 rounded-2xl shadow-sm mb-5"
           draggable={false}
