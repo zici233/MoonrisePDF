@@ -42,6 +42,12 @@ export interface ParagraphBlock {
   hasMathFont?: boolean;
   /** Optional base64 data URL cropped from PDF canvas for complex display math blocks */
   mathSnapshot?: string;
+  /** Normalized [0..1] search bounding box of the visual figure/table associated with a caption block */
+  figureBox?: NormalizedBBox;
+  /** Whether the figure/table sits above ("above" for Fig./Figure/图) or below ("below" for Table/Tab./表) the caption */
+  figurePosition?: "above" | "below";
+  /** Auto-trimmed base64 PNG data URL cropped from the rendered PDF canvas */
+  figureSnapshot?: string;
 }
 
 export interface TranslationEntry {

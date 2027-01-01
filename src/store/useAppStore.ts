@@ -144,6 +144,7 @@ interface AppState {
 
   setPageBlocks: (pageNumber: number, blocks: ParagraphBlock[]) => void;
   updateBlockSnapshot: (pageNumber: number, blockId: string, dataUrl: string) => void;
+  updateBlockFigureSnapshot: (pageNumber: number, blockId: string, dataUrl: string) => void;
 
   hydrateTranslations: (entries: Record<string, TranslationEntry>) => void;
   upsertTranslation: (entry: TranslationEntry) => void;
@@ -292,6 +293,20 @@ export const useAppStore = create<AppState>((set) => ({
           ...s.pageBlocks,
           [pageNumber]: list.map((b) =>
             b.id === blockId ? { ...b, mathSnapshot: dataUrl } : b
+          ),
+        },
+      };
+    }),
+
+  updateBlockFigureSnapshot: (pageNumber, blockId, dataUrl) =>
+    set((s) => {
+      const list = s.pageBlocks[pageNumber];
+      if (!list) return s;
+      return {
+        pageBlocks: {
+          ...s.pageBlocks,
+          [pageNumber]: list.map((b) =>
+            b.id === blockId ? { ...b, figureSnapshot: dataUrl } : b
           ),
         },
       };

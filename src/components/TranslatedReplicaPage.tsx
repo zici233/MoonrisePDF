@@ -1,11 +1,12 @@
-import React from "react";
+import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
 import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw, ZoomIn } from "lucide-react";
 import { useAppStore } from "../store/useAppStore";
 import { translateSingleBlock } from "../lib/llmClient";
+import { ImageLightboxModal } from "./ImageLightboxModal";
 
 interface TranslatedReplicaPageProps {
   pageNumber: number;
@@ -23,6 +24,11 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
     const focusedBlockId = useAppStore((s) => s.focusedBlockId);
     const setHoveredBlockId = useAppStore((s) => s.setHoveredBlockId);
     const setFocusedBlockId = useAppStore((s) => s.setFocusedBlockId);
+    const [lightbox, setLightbox] = useState<{
+      src: string;
+      caption: string;
+      isTable: boolean;
+    } | null>(null);
 
     // Display clean prose (headings, paragraphs, captions) plus cropped original display-math snapshots
     const blocks = rawBlocks?.filter(
@@ -95,6 +101,70 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
                   ? "text-[12px] leading-[1.62] text-slate-500 dark:text-slate-400"
                   : "text-[14px] leading-[1.82] text-slate-800 dark:text-slate-200 text-justify";
 
+              const renderFigureSnapshot = () => {
+                if (block.kind !== "caption" || !block.figureSnapshot) return null;
+                const isTable = block.figurePosition === "below";
+                const captionLabel = translated || block.text;
+                return (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    title={isTable ? "点击放大查看表格原图" : "点击放大查看插图原图"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setLightbox({
+                        src: block.figureSnapshot!,
+                        caption: captionLabel,
+                        isTable,
+                      });
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setLightbox({
+                          src: block.figureSnapshot!,
+                          caption: captionLabel,
+                          isTable,
+                        });
+                      }
+                    }}
+                    className={`group/img relative my-2 rounded-md border p-2 flex justify-center overflow-hidden cursor-zoom-in transition-shadow hover:shadow-md ${
+                      isTable ? "" : "shadow-xs"
+                    }`}
+                    style={{
+                      borderColor: "var(--border-subtle)",
+                      backgroundColor: isTable
+                        ? "transparent"
+                        : theme === "dark"
+                        ? "rgba(255, 255, 255, 0.93)"
+                        : "#ffffff",
+                    }}
+                  >
+                    <img
+                      src={block.figureSnapshot}
+                      alt={isTable ? "表格原图" : "插图原图"}
+                      className="max-w-full max-h-[340px] object-contain"
+                      style={
+                        isTable
+                          ? theme === "dark"
+                            ? { filter: "invert(0.88) hue-rotate(180deg)", mixBlendMode: "screen" }
+                            : { mixBlendMode: "multiply" }
+                          : theme === "dark"
+                          ? { filter: "brightness(0.95)" }
+                          : undefined
+                      }
+                    />
+                    <span
+                      className="opacity-0 group-hover/img:opacity-100 absolute right-2 top-2 p-1 rounded text-white transition-opacity pointer-events-none"
+                      style={{ backgroundColor: "rgba(15, 23, 42, 0.65)" }}
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                );
+              };
+
               return (
                 <div
                   key={block.id}
@@ -105,6 +175,10 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
                   className="group relative rounded-md pl-2.5 pr-7 py-1.5 -mx-2.5 transition-all cursor-pointer"
                   style={highlightStyle}
                 >
+                  {block.kind === "caption" &&
+                    block.figurePosition === "above" &&
+                    renderFigureSnapshot()}
+
                   {block.kind === "math" && block.mathSnapshot ? (
                     <div className="my-2 py-1.5 flex justify-center overflow-x-auto">
                       <img
@@ -150,6 +224,10 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
                     </div>
                   )}
 
+                  {block.kind === "caption" &&
+                    block.figurePosition === "below" &&
+                    renderFigureSnapshot()}
+
                   {/* Subtle hover re-translate button in reserved right gutter */}
                   {translated && !isStreaming && (
                     <button
@@ -169,6 +247,15 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
             })
           )}
         </div>
+
+        {lightbox && (
+          <ImageLightboxModal
+            src={lightbox.src}
+            caption={lightbox.caption}
+            isTable={lightbox.isTable}
+            onClose={() => setLightbox(null)}
+          />
+        )}
       </article>
     );
   }

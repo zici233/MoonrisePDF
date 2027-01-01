@@ -188,6 +188,8 @@ export function parsePageLayout(
     10;
 
   // Filter running headers & footers that sit inside the top ~8.8% / bottom ~8% margin strip on inner pages
+  let headerBottomLimit = 0.048;
+  let footerTopLimit = 0.945;
   const lines = rawVisualLines.filter((l) => {
     if (
       pageNumber >= 2 &&
@@ -196,18 +198,28 @@ export function parsePageLayout(
       !isHeadingText(l.text) &&
       !/^\[\d+\]/.test(l.text)
     ) {
-      if (l.avgFontSize < bodyFontSize * 0.88) return false;
-      // Handle 7pt References pages where bodyFontSize is also 7pt: check clear margin gap below header line
-      if (l.yTop < 0.084 && l.avgFontSize <= 8.2) {
+      // Never mistake small diagram labels sitting beside top-of-page body prose for a running header
+      const sharesBandWithBodyProse = rawVisualLines.some(
+        (o) => o !== l && o.avgFontSize >= bodyFontSize * 0.92 && Math.abs(o.yTop - l.yTop) < 0.014
+      );
+      if (!sharesBandWithBodyProse) {
         const nextBelow = rawVisualLines
           .filter((o) => o !== l && o.yTop > l.yBottom)
           .sort((a, b) => a.yTop - b.yTop)[0];
-        if (nextBelow && nextBelow.yTop - l.yBottom >= 0.016) {
+        const hasHeaderGap = !nextBelow || nextBelow.yTop - l.yBottom >= 0.014 || l.yTop < 0.055;
+        if (l.avgFontSize < bodyFontSize * 0.88 && hasHeaderGap) {
+          headerBottomLimit = Math.max(headerBottomLimit, l.yBottom + 0.008);
+          return false;
+        }
+        // Handle 7pt References pages where bodyFontSize is also 7pt: check clear margin gap below header line
+        if (l.yTop < 0.084 && l.avgFontSize <= 8.2 && nextBelow && nextBelow.yTop - l.yBottom >= 0.016) {
+          headerBottomLimit = Math.max(headerBottomLimit, l.yBottom + 0.008);
           return false;
         }
       }
     }
     if (l.yBottom > 0.925 && l.avgFontSize < bodyFontSize * 0.86 && l.text.length < 110) {
+      footerTopLimit = Math.min(footerTopLimit, l.yTop - 0.008);
       return false;
     }
     return true;
@@ -259,7 +271,14 @@ export function parsePageLayout(
   // Step 4: Normalize page-1 front-matter, merge multi-line display equations, and strip figure/table interiors
   const normalized = normalizePage1FrontMatter(blocks, pageNumber, bodyFontSize);
   const mathMerged = mergeAdjacentMathBlocks(normalized);
-  const cleaned = filterFigureAndTableInteriorBlocks(mathMerged, bodyFontSize, isTwoColumn);
+  const cleaned = filterFigureAndTableInteriorBlocks(
+    mathMerged,
+    bodyFontSize,
+    isTwoColumn,
+    gutterX ?? 0.5,
+    headerBottomLimit,
+    footerTopLimit
+  );
 
   // Re-index cleanly after filtering
   return cleaned.map((b, idx) => ({
@@ -327,7 +346,10 @@ function normalizePage1FrontMatter(
 function filterFigureAndTableInteriorBlocks(
   blocks: ParagraphBlock[],
   bodyFontSize: number,
-  isTwoColumn: boolean
+  isTwoColumn: boolean,
+  gutterX: number,
+  headerBottomLimit: number,
+  footerTopLimit: number
 ): ParagraphBlock[] {
   const toDrop = new Set<number>();
   const colExpectedWidth = isTwoColumn ? 0.41 : 0.78;
@@ -368,13 +390,25 @@ function filterFigureAndTableInteriorBlocks(
     const tracks: Array<Array<0 | 1 | 2>> =
       cap.column === 0 && isTwoColumn ? [[0, 1], [0, 2]] : [[cap.column]];
 
-    // Figure interior text sits ABOVE a Fig. caption
+    // Figure interior text sits ABOVE a Fig. caption (scan all blocks positioned vertically above cap)
     if (isFigCaption) {
       for (const allowedCols of tracks) {
-        for (let j = i - 1; j >= 0; j--) {
+        const trackIndices: number[] = [];
+        for (let j = 0; j < blocks.length; j++) {
+          if (j === i) continue;
           const cand = blocks[j];
           if (!allowedCols.includes(cand.column)) continue;
-          if (cand.bbox.y + cand.bbox.h > cap.bbox.y + 0.015) continue;
+          if (cand.bbox.y + cand.bbox.h <= cap.bbox.y + 0.015) {
+            trackIndices.push(j);
+          }
+        }
+        trackIndices.sort(
+          (a, b) =>
+            blocks[b].bbox.y + blocks[b].bbox.h - (blocks[a].bbox.y + blocks[a].bbox.h)
+        );
+
+        for (const j of trackIndices) {
+          const cand = blocks[j];
           if (cap.bbox.y - (cand.bbox.y + cand.bbox.h) > 0.55) break;
           if (isInteriorLabelLike(cand)) {
             toDrop.add(j);
@@ -413,7 +447,166 @@ function filterFigureAndTableInteriorBlocks(
     }
   }
 
-  return blocks.filter((_, idx) => !toDrop.has(idx));
+  // Compute safe page horizontal content bounds from kept blocks (ignoring left-margin arXiv stamps)
+  const keptIndices: number[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    if (!toDrop.has(i)) keptIndices.push(i);
+  }
+  const keptSafe = keptIndices
+    .map((idx) => blocks[idx])
+    .filter((b) => b.bbox.x >= 0.052);
+  const pageLeft =
+    keptSafe.length > 0
+      ? Math.max(0.055, Math.min(...keptSafe.map((b) => b.bbox.x)))
+      : 0.07;
+  const pageRight =
+    keptSafe.length > 0
+      ? Math.min(0.955, Math.max(...keptSafe.map((b) => b.bbox.x + b.bbox.w)))
+      : 0.93;
+
+  // Attach normalized search figureBox & position for every kept Figure/Table caption
+  const result: ParagraphBlock[] = [];
+  for (const i of keptIndices) {
+    const cap = blocks[i];
+    if (cap.kind !== "caption") {
+      result.push(cap);
+      continue;
+    }
+
+    const isFigCaption = /^(?:Fig(?:ure)?\.?|图)\s*(?:\d+|[IVX]+|[A-Z]\d+)/i.test(cap.text);
+    const isTableCaption = /^(?:Table|Tab\.?|表)\s*(?:\d+|[IVX]+|[A-Z]\d+)/i.test(cap.text);
+    if (!isFigCaption && !isTableCaption) {
+      result.push(cap);
+      continue;
+    }
+
+    let figLeft: number;
+    let figRight: number;
+    const capCenter = cap.bbox.x + cap.bbox.w * 0.5;
+    if (!isTwoColumn) {
+      figLeft = Math.max(0.055, pageLeft - 0.035);
+      figRight = Math.min(0.955, pageRight + 0.035);
+    } else if (cap.column === 0 || Math.abs(capCenter - gutterX) < 0.06) {
+      figLeft = Math.max(0.055, pageLeft - 0.008);
+      figRight = Math.min(0.955, pageRight + 0.008);
+    } else if (cap.column === 1) {
+      figLeft = Math.max(0.055, Math.min(pageLeft, cap.bbox.x) - 0.008);
+      figRight = gutterX - 0.006;
+    } else {
+      figLeft = gutterX + 0.006;
+      figRight = Math.min(0.955, Math.max(pageRight, cap.bbox.x + cap.bbox.w) + 0.008);
+    }
+
+    const overlapsX = (k: ParagraphBlock): boolean =>
+      k.bbox.x + k.bbox.w > figLeft + 0.015 && k.bbox.x < figRight - 0.015;
+
+    let figTop: number;
+    let figBottom: number;
+    if (isFigCaption) {
+      figBottom = Math.max(0, cap.bbox.y - 0.004);
+      let nearestAbove = headerBottomLimit;
+      for (const kIdx of keptIndices) {
+        if (kIdx === i) continue;
+        const k = blocks[kIdx];
+        if (!overlapsX(k)) continue;
+        const kBottom = k.bbox.y + k.bbox.h;
+        if (kBottom <= cap.bbox.y + 0.008 && kBottom > nearestAbove) {
+          nearestAbove = kBottom;
+        }
+      }
+      figTop = Math.max(headerBottomLimit, nearestAbove === headerBottomLimit ? headerBottomLimit : nearestAbove + 0.004);
+      if (figBottom - figTop > 0.58) {
+        figTop = figBottom - 0.58;
+      }
+    } else {
+      figTop = Math.min(1, cap.bbox.y + cap.bbox.h + 0.004);
+      let nearestBelow = footerTopLimit;
+      for (const kIdx of keptIndices) {
+        if (kIdx === i) continue;
+        const k = blocks[kIdx];
+        if (!overlapsX(k)) continue;
+        if (k.bbox.y >= cap.bbox.y + cap.bbox.h - 0.008 && k.bbox.y < nearestBelow) {
+          nearestBelow = k.bbox.y;
+        }
+      }
+      figBottom = Math.min(footerTopLimit, nearestBelow === footerTopLimit ? footerTopLimit : nearestBelow - 0.004);
+      if (figBottom - figTop > 0.56) {
+        figBottom = figTop + 0.56;
+      }
+    }
+
+    const figW = figRight - figLeft;
+    const figH = figBottom - figTop;
+    if (figW >= 0.14 && figH >= 0.035) {
+      result.push({
+        ...cap,
+        figureBox: {
+          x: figLeft,
+          y: figTop,
+          w: figW,
+          h: figH,
+        },
+        figurePosition: isFigCaption ? "above" : "below",
+      });
+    } else {
+      result.push(cap);
+    }
+  }
+
+  // Post-pass: cleanly split stacked TABLE (below) + FIG (above) pairs that share a region with no kept prose between them
+  const isTabularRow = (b: ParagraphBlock): boolean =>
+    b.kind === "table" || /\d+\.\d+|[✓✗±%]/.test(b.text);
+
+  for (let a = 0; a < result.length; a++) {
+    const tab = result[a];
+    if (tab.kind !== "caption" || tab.figurePosition !== "below" || !tab.figureBox) continue;
+    const tb = tab.figureBox;
+    for (let b = 0; b < result.length; b++) {
+      if (a === b) continue;
+      const fig = result[b];
+      if (fig.kind !== "caption" || fig.figurePosition !== "above" || !fig.figureBox) continue;
+      const fb = fig.figureBox;
+      const xOverlap = tb.x + tb.w > fb.x + 0.02 && tb.x < fb.x + fb.w - 0.02;
+      const tabAboveFig = tab.bbox.y + tab.bbox.h < fig.bbox.y;
+      const yOverlap = tb.y + tb.h > fb.y + 0.01 && tb.y < fb.y + fb.h - 0.01;
+      if (!xOverlap || !tabAboveFig || !yOverlap) continue;
+
+      const spanTop = tab.bbox.y + tab.bbox.h;
+      const spanBottom = fig.bbox.y;
+      const droppedBetween = blocks
+        .filter((cand, idx) => {
+          if (!toDrop.has(idx)) return false;
+          const cxOverlap = cand.bbox.x + cand.bbox.w > Math.min(tb.x, fb.x) + 0.01 && cand.bbox.x < Math.max(tb.x + tb.w, fb.x + fb.w) - 0.01;
+          return cxOverlap && cand.bbox.y >= spanTop - 0.005 && cand.bbox.y + cand.bbox.h <= spanBottom + 0.005;
+        })
+        .sort((u, v) => u.bbox.y - v.bbox.y);
+
+      let lastTableBottom = spanTop;
+      let splitY: number | null = null;
+      let seenTableRow = false;
+      for (const cand of droppedBetween) {
+        const tabular = isTabularRow(cand);
+        const gap = cand.bbox.y - lastTableBottom;
+        const lowerWords = cand.text.match(/\b[a-z]{3,}\b/g)?.length ?? 0;
+        if (seenTableRow && !tabular && (gap >= 0.015 || lowerWords >= 4)) {
+          splitY = (lastTableBottom + cand.bbox.y) * 0.5;
+          break;
+        }
+        if (tabular) seenTableRow = true;
+        const cBot = cand.bbox.y + cand.bbox.h;
+        if (cBot > lastTableBottom) lastTableBottom = cBot;
+      }
+
+      if (splitY !== null && splitY - tb.y >= 0.04 && fb.y + fb.h - splitY >= 0.04) {
+        tb.h = splitY - 0.003 - tb.y;
+        const oldBottom = fb.y + fb.h;
+        fb.y = splitY + 0.003;
+        fb.h = oldBottom - fb.y;
+      }
+    }
+  }
+
+  return result;
 }
 
 /**

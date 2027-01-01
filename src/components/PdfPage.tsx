@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist/types/src/display/api";
 import { parsePageLayout } from "../lib/layoutParser";
+import { cropTrimmedRegionFromCanvas } from "../lib/canvasCrop";
 import { useAppStore } from "../store/useAppStore";
 import type { HighlightColor, NormalizedBBox, PageDimensions } from "../types";
 
@@ -95,6 +96,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const setFocusedBlockId = useAppStore((s) => s.setFocusedBlockId);
     const setPageBlocks = useAppStore((s) => s.setPageBlocks);
     const updateBlockSnapshot = useAppStore((s) => s.updateBlockSnapshot);
+    const updateBlockFigureSnapshot = useAppStore((s) => s.updateBlockFigureSnapshot);
     const addHighlight = useAppStore((s) => s.addHighlight);
     const removeHighlight = useAppStore((s) => s.removeHighlight);
 
@@ -227,6 +229,11 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
                 } catch {
                   // ignore snapshot failure
                 }
+              } else if (b.kind === "caption" && b.figureBox && !b.figureSnapshot) {
+                const figUrl = cropTrimmedRegionFromCanvas(canvas, b.figureBox, dpr);
+                if (figUrl) {
+                  updateBlockFigureSnapshot(pageNumber, b.id, figUrl);
+                }
               }
             }
           }
@@ -247,7 +254,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           renderTaskRef.current = null;
         }
       };
-    }, [pdfDoc, pageNumber, scale, isNearViewport, setPageBlocks, updateBlockSnapshot]);
+    }, [pdfDoc, pageNumber, scale, isNearViewport, setPageBlocks, updateBlockSnapshot, updateBlockFigureSnapshot]);
 
     // Highlight search matches in TextLayer spans
     useEffect(() => {

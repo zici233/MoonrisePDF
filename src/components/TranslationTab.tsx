@@ -12,6 +12,7 @@ import {
   AlertCircle,
   Play,
   Settings,
+  ZoomIn,
 } from "lucide-react";
 import { useAppStore } from "../store/useAppStore";
 import {
@@ -20,6 +21,7 @@ import {
   translateSingleBlock,
 } from "../lib/llmClient";
 import { TranslatedReplicaView } from "./TranslatedReplicaView";
+import { ImageLightboxModal } from "./ImageLightboxModal";
 import type { ParagraphBlock, TranslationViewMode } from "../types";
 
 const EMPTY_BLOCKS: ParagraphBlock[] = [];
@@ -55,6 +57,11 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) 
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
 
   const [revealedSource, setRevealedSource] = useState<Record<string, boolean>>({});
+  const [lightbox, setLightbox] = useState<{
+    src: string;
+    caption: string;
+    isTable: boolean;
+  } | null>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   // Auto-translate current visible page with 350ms scroll debounce
@@ -162,6 +169,68 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) 
             const isFocused = focusedBlockId === block.id;
             const showSource = revealedSource[block.id] ?? false;
 
+            const renderFigureSnapshot = () => {
+              if (block.kind !== "caption" || !block.figureSnapshot) return null;
+              const isTable = block.figurePosition === "below";
+              const captionLabel = entry?.translatedText?.trim() || block.text;
+              return (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  title={isTable ? "点击放大查看表格原图" : "点击放大查看插图原图"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightbox({
+                      src: block.figureSnapshot!,
+                      caption: captionLabel,
+                      isTable,
+                    });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setLightbox({
+                        src: block.figureSnapshot!,
+                        caption: captionLabel,
+                        isTable,
+                      });
+                    }
+                  }}
+                  className="group/img relative my-2 rounded-md border p-2 flex justify-center overflow-hidden cursor-zoom-in transition-shadow hover:shadow-md"
+                  style={{
+                    borderColor: "var(--border-subtle)",
+                    backgroundColor: isTable
+                      ? "transparent"
+                      : theme === "dark"
+                      ? "rgba(255, 255, 255, 0.93)"
+                      : "#ffffff",
+                  }}
+                >
+                  <img
+                    src={block.figureSnapshot}
+                    alt={isTable ? "表格原图" : "插图原图"}
+                    className="max-w-full max-h-[260px] object-contain"
+                    style={
+                      isTable
+                        ? theme === "dark"
+                          ? { filter: "invert(0.88) hue-rotate(180deg)", mixBlendMode: "screen" }
+                          : { mixBlendMode: "multiply" }
+                        : theme === "dark"
+                        ? { filter: "brightness(0.95)" }
+                        : undefined
+                    }
+                  />
+                  <span
+                    className="opacity-0 group-hover/img:opacity-100 absolute right-2 top-2 p-1 rounded text-white transition-opacity pointer-events-none"
+                    style={{ backgroundColor: "rgba(15, 23, 42, 0.65)" }}
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+              );
+            };
+
             return (
               <div
                 key={block.id}
@@ -194,7 +263,11 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) 
                       {block.kind === "heading"
                         ? "标题"
                         : block.kind === "caption"
-                        ? "图表说明"
+                        ? block.figurePosition === "below"
+                          ? "表格说明"
+                          : block.figurePosition === "above"
+                          ? "插图说明"
+                          : "图表说明"
                         : block.kind === "math"
                         ? "公式块"
                         : block.kind === "table"
@@ -237,6 +310,11 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) 
                     </button>
                   </div>
                 </div>
+
+                {/* Cropped figure snapshot positioned above its caption */}
+                {block.kind === "caption" &&
+                  block.figurePosition === "above" &&
+                  renderFigureSnapshot()}
 
                 {/* Display math cropped image snapshot (zero-hallucination formula preview) */}
                 {block.mathSnapshot && (
@@ -291,6 +369,11 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) 
                   </div>
                 )}
 
+                {/* Cropped table snapshot positioned below its caption */}
+                {block.kind === "caption" &&
+                  block.figurePosition === "below" &&
+                  renderFigureSnapshot()}
+
                 {/* Optional expandable English source text */}
                 {showSource && (
                   <div
@@ -305,6 +388,15 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) 
           })
         )}
         </div>
+      )}
+
+      {lightbox && (
+        <ImageLightboxModal
+          src={lightbox.src}
+          caption={lightbox.caption}
+          isTable={lightbox.isTable}
+          onClose={() => setLightbox(null)}
+        />
       )}
     </div>
   );
