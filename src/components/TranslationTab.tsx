@@ -31,12 +31,17 @@ interface TranslationTabProps {
 
 export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) => {
   const currentPage = useAppStore((s) => s.currentPage);
+  const theme = useAppStore((s) => s.theme);
   const rawBlocks = useAppStore((s) => s.pageBlocks[currentPage] ?? EMPTY_BLOCKS);
-  // Memoize filtered prose blocks so streaming deltas do not recreate `blocks` and reset the debounce timer
+  // Memoize filtered prose + display-math blocks so streaming deltas do not recreate `blocks`
   const blocks = useMemo(
     () =>
       rawBlocks.filter(
-        (b) => b.kind === "heading" || b.kind === "paragraph" || b.kind === "caption"
+        (b) =>
+          b.kind === "heading" ||
+          b.kind === "paragraph" ||
+          b.kind === "caption" ||
+          b.kind === "math"
       ),
     [rawBlocks]
   );
@@ -169,16 +174,18 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) 
                 onClick={() => setFocusedBlockId(block.id)}
                 className={`group rounded-lg border p-3 transition-all cursor-pointer ${
                   isFocused
-                    ? "border-blue-500 bg-blue-500/6 shadow-sm"
+                    ? "border-blue-500 shadow-sm"
                     : isHovered
-                    ? "border-blue-400/70 bg-blue-500/4"
+                    ? "border-blue-400/70"
                     : "border-transparent hover:border-slate-300/70 dark:hover:border-slate-700"
                 }`}
-                style={
-                  !isFocused && !isHovered
-                    ? { backgroundColor: "rgba(148, 163, 184, 0.06)" }
-                    : undefined
-                }
+                style={{
+                  backgroundColor: isFocused
+                    ? "rgba(59, 130, 246, 0.08)"
+                    : isHovered
+                    ? "rgba(59, 130, 246, 0.05)"
+                    : "rgba(148, 163, 184, 0.06)",
+                }}
               >
                 {/* Card Header */}
                 <div className="flex items-center justify-between gap-2 mb-1.5 text-[11px] opacity-60">
@@ -233,11 +240,23 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) 
 
                 {/* Display math cropped image snapshot (zero-hallucination formula preview) */}
                 {block.mathSnapshot && (
-                  <div className="my-2 p-2 rounded bg-white border border-slate-200/80 flex justify-center overflow-x-auto">
+                  <div
+                    className="my-1.5 p-2.5 rounded-md border flex justify-center overflow-x-auto"
+                    style={{
+                      borderColor: "var(--border-subtle)",
+                      backgroundColor:
+                        theme === "dark" ? "rgba(15, 23, 42, 0.45)" : "transparent",
+                    }}
+                  >
                     <img
                       src={block.mathSnapshot}
                       alt="公式原图"
-                      className="max-h-24 object-contain"
+                      className="max-h-28 object-contain"
+                      style={
+                        theme === "dark"
+                          ? { filter: "invert(0.88) hue-rotate(180deg)", mixBlendMode: "screen" }
+                          : { mixBlendMode: "multiply" }
+                      }
                     />
                   </div>
                 )}
@@ -266,7 +285,7 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({ pdfDoc, mode }) 
                     <div className="h-3 bg-slate-300/60 dark:bg-slate-700/60 rounded w-11/12" />
                     <div className="h-3 bg-slate-300/60 dark:bg-slate-700/60 rounded w-4/5" />
                   </div>
-                ) : (
+                ) : block.kind === "math" && block.mathSnapshot ? null : (
                   <div className="text-xs opacity-60 leading-relaxed line-clamp-3">
                     {block.text}
                   </div>

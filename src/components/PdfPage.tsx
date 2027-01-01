@@ -201,15 +201,19 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             setPageBlocks(pageNumber, parsed);
           }
 
-          // Crop crisp formula image snapshots for display-math blocks
+          // Crop crisp formula image snapshots for display-math blocks (with generous padding for radicals/fractions)
           if (parsed && canvas.width > 0 && canvas.height > 0) {
+            const padPxX = Math.round(8 * dpr);
+            const padPxY = Math.round(6 * dpr);
             for (const b of parsed) {
               if (b.kind === "math" && !b.mathSnapshot) {
                 try {
-                  const sx = Math.max(0, Math.floor(b.bbox.x * canvas.width));
-                  const sy = Math.max(0, Math.floor(b.bbox.y * canvas.height));
-                  const sw = Math.min(canvas.width - sx, Math.ceil(b.bbox.w * canvas.width));
-                  const sh = Math.min(canvas.height - sy, Math.ceil(b.bbox.h * canvas.height));
+                  const sx = Math.max(0, Math.floor(b.bbox.x * canvas.width) - padPxX);
+                  const sy = Math.max(0, Math.floor(b.bbox.y * canvas.height) - padPxY);
+                  const ex = Math.min(canvas.width, Math.ceil((b.bbox.x + b.bbox.w) * canvas.width) + padPxX);
+                  const ey = Math.min(canvas.height, Math.ceil((b.bbox.y + b.bbox.h) * canvas.height) + padPxY);
+                  const sw = ex - sx;
+                  const sh = ey - sy;
                   if (sw > 12 && sh > 10) {
                     const cropCanvas = document.createElement("canvas");
                     cropCanvas.width = sw;
@@ -453,16 +457,18 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
                   return (
                     <div
                       key={block.id}
-                      className={`absolute rounded-sm transition-all duration-150 ${
-                        isFocused
-                          ? "bg-blue-500/18 ring-2 ring-blue-500/75"
-                          : "bg-blue-400/14 ring-1 ring-blue-400/60"
-                      }`}
+                      className="absolute rounded-sm transition-all duration-150"
                       style={{
                         left: `${block.bbox.x * 100}%`,
                         top: `${block.bbox.y * 100}%`,
                         width: `${block.bbox.w * 100}%`,
                         height: `${block.bbox.h * 100}%`,
+                        backgroundColor: isFocused
+                          ? "rgba(59, 130, 246, 0.16)"
+                          : "rgba(96, 165, 250, 0.12)",
+                        boxShadow: isFocused
+                          ? "0 0 0 2px rgba(59, 130, 246, 0.72)"
+                          : "0 0 0 1px rgba(96, 165, 250, 0.58)",
                       }}
                     />
                   );
@@ -473,7 +479,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             {/* Subtle left-margin clickable anchor dots when AI sidebar is open */}
             {aiSidebarOpen && blocks && blocks.length > 0 && (
               <div className="pointer-events-none absolute inset-0 z-20">
-                {blocks.map((block) => {
+                {blocks
+                  .filter((b) => b.kind !== "table")
+                  .map((block) => {
                   const isActive =
                     hoveredBlockId === block.id || focusedBlockId === block.id;
                   return (

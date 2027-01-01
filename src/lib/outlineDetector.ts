@@ -41,10 +41,13 @@ const TOC_DOT_LEADER_RE = /(?:\.{3,}|…{2,}|·{3,})\s*\d{1,4}\s*$/;
 const URL_OR_EMAIL_RE = /(https?:\/\/|www\.|@[\w.-]+\.[a-z]{2,}|arxiv:\s*\d|doi:\s*10\.)/i;
 const SENTENCE_END_RE = /[。！？!?;；,，:：]$/;
 
-// Numbered section heading patterns
-const LEVEL3_NUM_RE = /^(?:[A-Z]|\d+)\.\d+\.\d+\.?\s+\S+/;
-const LEVEL2_NUM_RE = /^(?:(?:[A-Z]|\d+)\.\d+\.?\s+\S+|（[一二三四五六七八九十]+）\s*\S+|\([一二三四五六七八九十]+\)\s*\S+)/;
-const LEVEL1_NUM_RE = /^(?:(?:Chapter|CHAPTER|Part|PART|Section|SECTION|Appendix|APPENDIX)\s+[A-Z0-9IVX]+(?:[\s.:：-]+\S.*)?|第[一二三四五六七八九十百零\d]+[章部分篇]\s*\S*|[一二三四五六七八九十]+、\s*\S+|[IVX]{1,4}\.\s+[A-Z][\w\s,&:/-]{1,80}|\d{1,2}\.?\s+(?:[A-Z\u4e00-\u9fff][\S ]{1,80}))$/;
+// Numbered section heading patterns (supports Arabic, Roman IEEE Small-Caps, IEEE Letter subsections, and CJK)
+const LEVEL3_NUM_RE = /^(?:[A-Z]|\d{1,2})\.\d{1,2}\.\d{1,2}\.?\s+\S+/;
+const LEVEL2_NUM_RE =
+  /^(?:(?:[A-Z]|\d{1,2})\.\d{1,2}\.?\s+\S+|[A-Z]\.\s+[A-Z][A-Za-z0-9-]{2,}(?:\s+\S+){0,9}|（[一二三四五六七八九十]+）\s*\S+|\([一二三四五六七八九十]+\)\s*\S+)/;
+const LEVEL1_NUM_RE =
+  /^(?:(?:Chapter|CHAPTER|Part|PART|Section|SECTION|Appendix|APPENDIX)\s+[A-Z0-9IVX]+(?:[\s.:：-]+\S.*)?|第[一二三四五六七八九十百零\d]+[章部分篇]\s*\S*|[一二三四五六七八九十]+、\s*\S+|[IVX]{1,5}\.\s+[A-Z][\w\s,&:/-]{1,80}|\d{1,2}\.?\s+(?:[A-Z\u4e00-\u9fff][\S ]{1,80}))$/;
+const IEEE_ROMAN_L1_RE = /^[IVX]{1,5}\.\s+[A-Z][A-Z\s,&:/-]{2,80}$/;
 
 // Standard unnumbered academic / thesis section titles
 const STANDARD_L1_RE =
@@ -86,7 +89,7 @@ function extractPageSpans(
 
     // Filter running header/footer strips
     if (y < 0.045 || y + h > 0.948) continue;
-    if ((y < 0.085 || y > 0.905) && /^\d{1,4}$/.test(str.trim())) continue;
+    if ((y < 0.068 || y > 0.912) && /^\d{1,4}$/.test(str.trim())) continue;
 
     const fontName = raw.fontName || "";
     const isMath =
@@ -108,19 +111,86 @@ function extractPageSpans(
   return spans;
 }
 
-function isTwoColumnPage(spans: RawSpan[]): boolean {
-  let left = 0;
-  let right = 0;
-  let cross = 0;
+function detectTwoColumnGutter(spans: RawSpan[]): number | null {
+  if (spans.length < 10) return null;
+
+  const bucketHeight = 0.014;
+  const buckets = new Map<number, RawSpan[]>();
   for (const s of spans) {
-    const xEnd = s.x + s.w;
-    if (xEnd < 0.485) left++;
-    else if (s.x > 0.515) right++;
-    else if (s.x < 0.47 && xEnd > 0.53) cross++;
+    const key = Math.floor((s.y + s.h * 0.5) / bucketHeight);
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+    }
+    list.push(s);
   }
-  const total = left + right + cross;
-  if (total < 24) return false;
-  return left > total * 0.25 && right > total * 0.25 && cross < total * 0.08;
+
+  let bestGutter = 0.5;
+  let bestSplitRows = 0;
+  let bestScore = -Infinity;
+  let bestGapSum = -1;
+
+  for (let gx = 0.44; gx <= 0.56; gx += 0.002) {
+    let splitRows = 0;
+    let crossRows = 0;
+    let leftWords = 0;
+    let rightWords = 0;
+    let gapSum = 0;
+
+    for (const rowSpans of buckets.values()) {
+      let hasLeft = false;
+      let hasRight = false;
+      let crosses = false;
+      let leftMax = 0;
+      let rightMin = 1;
+
+      for (const s of rowSpans) {
+        const xEnd = s.x + s.w;
+        if (s.x < gx - 0.005 && xEnd > gx + 0.005) {
+          crosses = true;
+        } else if (s.x + s.w * 0.5 < gx) {
+          hasLeft = true;
+          leftWords++;
+          if (xEnd > leftMax) leftMax = xEnd;
+        } else {
+          hasRight = true;
+          rightWords++;
+          if (s.x < rightMin) rightMin = s.x;
+        }
+      }
+
+      if (crosses) {
+        crossRows++;
+      } else if (hasLeft && hasRight && rightMin - leftMax >= 0.017) {
+        splitRows++;
+        gapSum += Math.min(gx - leftMax, rightMin - gx);
+      }
+    }
+
+    const total = leftWords + rightWords;
+    if (total < 10) continue;
+    if (leftWords <= total * 0.18 || rightWords <= total * 0.18) continue;
+
+    const score = splitRows * 3 - crossRows;
+    if (score > bestScore || (score === bestScore && gapSum > bestGapSum)) {
+      bestScore = score;
+      bestGapSum = gapSum;
+      bestSplitRows = splitRows;
+      bestGutter = gx;
+    }
+  }
+
+  if (bestSplitRows < 6) return null;
+
+  let finalCross = 0;
+  for (const rowSpans of buckets.values()) {
+    if (rowSpans.some((s) => s.x < bestGutter - 0.005 && s.x + s.w > bestGutter + 0.005)) {
+      finalCross++;
+    }
+  }
+  const splitRatio = bestSplitRows / Math.max(1, bestSplitRows + finalCross);
+  return splitRatio >= 0.45 ? bestGutter : null;
 }
 
 function buildLine(spans: RawSpan[], column: 0 | 1 | 2): DetectedLine {
@@ -163,61 +233,47 @@ function buildLine(spans: RawSpan[], column: 0 | 1 | 2): DetectedLine {
 
 function groupSpansIntoOrderedLines(spans: RawSpan[]): DetectedLine[] {
   if (spans.length === 0) return [];
-  const twoCol = isTwoColumnPage(spans);
+  const gutterX = detectTwoColumnGutter(spans);
+  const twoCol = gutterX !== null;
+  const gx = gutterX ?? 0.5;
+  const spanColumnSide = (s: RawSpan): 0 | 1 | 2 => {
+    if (!twoCol) return 0;
+    if (s.x < gx - 0.015 && s.x + s.w > gx + 0.015) return 0;
+    return s.x + s.w * 0.5 < gx ? 1 : 2;
+  };
+
   const sorted = [...spans].sort((a, b) => a.y - b.y || a.x - b.x);
-  const rows: RawSpan[][] = [];
+  const rows: Array<{ side: 0 | 1 | 2; spans: RawSpan[] }> = [];
 
   for (const span of sorted) {
+    const spanMidY = span.y + span.h * 0.5;
+    const sSide = spanColumnSide(span);
     let placed = false;
-    for (let i = rows.length - 1; i >= Math.max(0, rows.length - 6); i--) {
-      const ref = rows[i][0];
+    for (let i = rows.length - 1; i >= Math.max(0, rows.length - 14); i--) {
+      if (twoCol && rows[i].side !== sSide) continue;
+      const ref = rows[i].spans[0];
+      const refMidY = ref.y + ref.h * 0.5;
       const yTol = Math.max(ref.h, span.h) * 0.55;
-      if (Math.abs(span.y - ref.y) <= yTol) {
-        rows[i].push(span);
+      if (Math.abs(spanMidY - refMidY) <= yTol) {
+        rows[i].spans.push(span);
         placed = true;
         break;
       }
     }
-    if (!placed) rows.push([span]);
+    if (!placed) rows.push({ side: sSide, spans: [span] });
   }
 
   const lines: DetectedLine[] = [];
-  for (const row of rows) {
+  for (const entry of rows) {
+    const row = entry.spans;
     row.sort((a, b) => a.x - b.x);
-    if (!twoCol) {
+    if (!twoCol || entry.side === 0) {
       lines.push(buildLine(row, 0));
-      continue;
-    }
-
-    const left: RawSpan[] = [];
-    const right: RawSpan[] = [];
-    let spansGutter = false;
-    for (const s of row) {
-      const xEnd = s.x + s.w;
-      if (s.x < 0.48 && xEnd > 0.52) {
-        spansGutter = true;
-        break;
-      }
-      if (s.x + s.w * 0.5 < 0.5) left.push(s);
-      else right.push(s);
-    }
-
-    if (spansGutter) {
-      lines.push(buildLine(row, 0));
-    } else if (left.length > 0 && right.length > 0) {
-      const leftEnd = Math.max(...left.map((s) => s.x + s.w));
-      const rightStart = Math.min(...right.map((s) => s.x));
-      if (rightStart - leftEnd < 0.018) {
-        lines.push(buildLine(row, 0));
-      } else {
-        lines.push(buildLine(left, 1));
-        lines.push(buildLine(right, 2));
-      }
-    } else if (left.length > 0) {
-      const width = Math.max(...left.map((s) => s.x + s.w)) - left[0].x;
-      lines.push(buildLine(left, width > 0.52 ? 0 : 1));
-    } else if (right.length > 0) {
-      lines.push(buildLine(right, 2));
+    } else if (entry.side === 1) {
+      const width = Math.max(...row.map((s) => s.x + s.w)) - row[0].x;
+      lines.push(buildLine(row, width > 0.52 ? 0 : 1));
+    } else {
+      lines.push(buildLine(row, 2));
     }
   }
 
@@ -225,14 +281,37 @@ function groupSpansIntoOrderedLines(spans: RawSpan[]): DetectedLine[] {
     return lines.sort((a, b) => a.yTop - b.yTop);
   }
 
+  // Band-based XY-cut reading order
+  const fullLines = lines.filter((l) => l.column === 0).sort((a, b) => a.yTop - b.yTop);
   const colLines = lines.filter((l) => l.column === 1 || l.column === 2);
-  const firstColY = colLines.length > 0 ? Math.min(...colLines.map((l) => l.yTop)) : 1;
-  return [
-    ...lines.filter((l) => l.column === 0 && l.yTop <= firstColY + 0.01).sort((a, b) => a.yTop - b.yTop),
-    ...lines.filter((l) => l.column === 1).sort((a, b) => a.yTop - b.yTop),
-    ...lines.filter((l) => l.column === 2).sort((a, b) => a.yTop - b.yTop),
-    ...lines.filter((l) => l.column === 0 && l.yTop > firstColY + 0.01).sort((a, b) => a.yTop - b.yTop),
-  ];
+  if (fullLines.length === 0) {
+    return [
+      ...colLines.filter((l) => l.column === 1).sort((a, b) => a.yTop - b.yTop),
+      ...colLines.filter((l) => l.column === 2).sort((a, b) => a.yTop - b.yTop),
+    ];
+  }
+
+  const ordered: DetectedLine[] = [];
+  let bandStartY = -Infinity;
+  for (const fl of fullLines) {
+    const bandCols = colLines.filter((l) => l.yTop >= bandStartY && l.yTop < fl.yTop - 0.002);
+    if (bandCols.length > 0) {
+      ordered.push(
+        ...bandCols.filter((l) => l.column === 1).sort((a, b) => a.yTop - b.yTop),
+        ...bandCols.filter((l) => l.column === 2).sort((a, b) => a.yTop - b.yTop)
+      );
+    }
+    ordered.push(fl);
+    bandStartY = fl.yTop - 0.002;
+  }
+  const tailCols = colLines.filter((l) => l.yTop >= bandStartY);
+  if (tailCols.length > 0) {
+    ordered.push(
+      ...tailCols.filter((l) => l.column === 1).sort((a, b) => a.yTop - b.yTop),
+      ...tailCols.filter((l) => l.column === 2).sort((a, b) => a.yTop - b.yTop)
+    );
+  }
+  return ordered;
 }
 
 function estimateBodyFontSize(pageLineSets: DetectedLine[][]): number {
@@ -272,8 +351,8 @@ function classifyHeading(
   if (line.mathRatio > 0.35) return null;
   if (/^[\d\s.,\-–—()[\]%+=/*<>]+$/.test(text)) return null;
   if (SENTENCE_END_RE.test(text)) return null;
-  // Reject normal English prose ending with a period (unless it's short numbered like "1. Intro" where dot is at start)
-  if (text.endsWith(".") && text.length > 35) return null;
+  // Reject normal sentences / numbered list items ending with a period
+  if (text.endsWith(".")) return null;
   // Reject bibliography entries like "[1] Author..."
   if (/^\[\d+\]/.test(text)) return null;
 
@@ -287,22 +366,34 @@ function classifyHeading(
     line.yTop - prevLine.yBottom > Math.max(prevLine.yBottom - prevLine.yTop, 0.01) * 0.45;
 
   // 1. Standard academic / thesis unnumbered headings (Abstract, Introduction, 摘要, 参考文献...)
+  // Require sizeRatio >= 1.02 or bold + sizeRatio >= 0.98 + clear vertical gap to reject small table headers like "Methods"
   if (STANDARD_L1_RE.test(text)) {
-    if (sizeRatio >= 0.98 && (sizeRatio >= 1.06 || line.isBold || hasVerticalGap)) {
+    if (hasVerticalGap && sizeRatio >= 0.98 && (sizeRatio >= 1.05 || line.isBold)) {
       return 1;
     }
   }
 
   // 2. Explicit numbered hierarchy (3-level -> 2-level -> 1-level)
   if (LEVEL3_NUM_RE.test(text)) {
-    if (sizeRatio >= 0.96 && (sizeRatio >= 1.03 || line.isBold || hasVerticalGap)) {
+    if (sizeRatio >= 0.95 && (sizeRatio >= 1.02 || line.isBold || hasVerticalGap)) {
       return 3;
     }
   }
 
   if (LEVEL2_NUM_RE.test(text)) {
-    if (sizeRatio >= 0.96 && (sizeRatio >= 1.04 || line.isBold || hasVerticalGap)) {
+    // Guard IEEE letter subsection "A. Title" against author names like "A. Vaswani, N. Shazeer"
+    if (/^[A-Z]\.\s+/.test(text) && (text.includes(",") || /\band\b/i.test(text))) {
+      return null;
+    }
+    if (sizeRatio >= 0.94 && (sizeRatio >= 1.02 || line.isBold || hasVerticalGap)) {
       return 2;
+    }
+  }
+
+  // IEEE Small-Caps Roman numeral L1 headings (e.g. "I. INTRODUCTION", weighted sizeRatio ~0.82 due to small-caps)
+  if (IEEE_ROMAN_L1_RE.test(text)) {
+    if (sizeRatio >= 0.78 && hasVerticalGap) {
+      return 1;
     }
   }
 
@@ -317,9 +408,10 @@ function classifyHeading(
 
   // 3. Visual prominence fallback (for unnumbered headings with clearly larger font size)
   if (!isPage1TopMeta && hasVerticalGap && text.length <= 75) {
-    // Avoid catching single-word table headers or short codes
+    // Avoid catching single-word table headers, plot axis labels (e.g. "Input-Input Layer5"), or short codes
     const hasLettersOrCJK = /[A-Za-z\u4e00-\u9fff]{2,}/.test(text);
-    if (hasLettersOrCJK) {
+    const looksLikePlotLabel = /\b[A-Za-z]+\d+\b/.test(text) || /^([A-Za-z]+)-\1\b/i.test(text);
+    if (hasLettersOrCJK && !looksLikePlotLabel) {
       if (sizeRatio >= 1.32) return 1;
       if (sizeRatio >= 1.16 && (line.isBold || text.length <= 55)) return 2;
     }

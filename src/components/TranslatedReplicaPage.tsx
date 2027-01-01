@@ -17,15 +17,20 @@ interface TranslatedReplicaPageProps {
 export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React.memo(
   ({ pageNumber, isNearViewport, registerPageEl, registerBlockEl }) => {
     const rawBlocks = useAppStore((s) => s.pageBlocks[pageNumber]);
+    const theme = useAppStore((s) => s.theme);
     const translations = useAppStore((s) => s.translations);
     const hoveredBlockId = useAppStore((s) => s.hoveredBlockId);
     const focusedBlockId = useAppStore((s) => s.focusedBlockId);
     const setHoveredBlockId = useAppStore((s) => s.setHoveredBlockId);
     const setFocusedBlockId = useAppStore((s) => s.setFocusedBlockId);
 
-    // Only display clean prose (headings, paragraphs, captions); ignore table/figure internals & raw math
+    // Display clean prose (headings, paragraphs, captions) plus cropped original display-math snapshots
     const blocks = rawBlocks?.filter(
-      (b) => b.kind === "heading" || b.kind === "paragraph" || b.kind === "caption"
+      (b) =>
+        b.kind === "heading" ||
+        b.kind === "paragraph" ||
+        b.kind === "caption" ||
+        b.kind === "math"
     );
 
     return (
@@ -64,11 +69,17 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
               const isStreaming = entry?.status === "streaming";
               const isQueued = entry?.status === "queued";
 
-              const highlightClass = isFocused
-                ? "ring-2 ring-blue-500/70 bg-blue-500/6"
+              const highlightStyle: React.CSSProperties | undefined = isFocused
+                ? {
+                    backgroundColor: "rgba(59, 130, 246, 0.09)",
+                    boxShadow: "0 0 0 2px rgba(59, 130, 246, 0.65)",
+                  }
                 : isHovered
-                ? "ring-1 ring-blue-400/60 bg-blue-500/4"
-                : "hover:bg-slate-500/4";
+                ? {
+                    backgroundColor: "rgba(59, 130, 246, 0.05)",
+                    boxShadow: "0 0 0 1px rgba(96, 165, 250, 0.55)",
+                  }
+                : undefined;
 
               // Structural typography & semantic color hierarchy based on content role
               const typographyClass =
@@ -91,9 +102,23 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
                   onMouseEnter={() => setHoveredBlockId(block.id)}
                   onMouseLeave={() => setHoveredBlockId(null)}
                   onClick={() => setFocusedBlockId(block.id)}
-                  className={`group relative rounded-md pl-2.5 pr-7 py-1.5 -mx-2.5 transition-all cursor-pointer ${highlightClass}`}
+                  className="group relative rounded-md pl-2.5 pr-7 py-1.5 -mx-2.5 transition-all cursor-pointer"
+                  style={highlightStyle}
                 >
-                  {translated ? (
+                  {block.kind === "math" && block.mathSnapshot ? (
+                    <div className="my-2 py-1.5 flex justify-center overflow-x-auto">
+                      <img
+                        src={block.mathSnapshot}
+                        alt="公式原图"
+                        className="max-h-28 object-contain"
+                        style={
+                          theme === "dark"
+                            ? { filter: "invert(0.88) hue-rotate(180deg)", mixBlendMode: "screen" }
+                            : { mixBlendMode: "multiply" }
+                        }
+                      />
+                    </div>
+                  ) : translated ? (
                     <div
                       className={`replica-markdown ${typographyClass} ${
                         block.align === "center" ? "text-center" : ""
