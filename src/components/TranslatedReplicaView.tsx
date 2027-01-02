@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useRef } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist/types/src/display/api";
 import { TranslatedReplicaPage } from "./TranslatedReplicaPage";
 import { useAppStore } from "../store/useAppStore";
+import { alignElementToAnchorY } from "../lib/scrollSync";
 
 interface TranslatedReplicaViewProps {
-  pdfDoc: PDFDocumentProxy;
+  pdfDoc: PDFDocumentProxy | null;
 }
 
 export const TranslatedReplicaView: React.FC<TranslatedReplicaViewProps> = ({ pdfDoc }) => {
@@ -14,7 +15,9 @@ export const TranslatedReplicaView: React.FC<TranslatedReplicaViewProps> = ({ pd
   const lastSyncedPageRef = useRef<number>(0);
 
   const currentPage = useAppStore((s) => s.currentPage);
-  const focusedBlockId = useAppStore((s) => s.focusedBlockId);
+  const focusSync = useAppStore((s) => s.focusSync);
+  const setFocusedBlockId = useAppStore((s) => s.setFocusedBlockId);
+  const docNumPages = useAppStore((s) => s.docMeta?.numPages ?? 0);
 
   const registerPageEl = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
     if (el) pageElsRef.current.set(pageNumber, el);
@@ -27,30 +30,49 @@ export const TranslatedReplicaView: React.FC<TranslatedReplicaViewProps> = ({ pd
   }, []);
 
   // Smoothly scroll the Chinese document to match left PDF's currentPage
+  // (skipped when a block-level focusSync already targets a block on this page)
   useEffect(() => {
     if (lastSyncedPageRef.current === currentPage) return;
     lastSyncedPageRef.current = currentPage;
+    if (focusSync?.blockId?.startsWith(`p-${currentPage}-`)) return;
     const el = pageElsRef.current.get(currentPage);
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [currentPage]);
+  }, [currentPage, focusSync]);
 
-  // Smoothly scroll to the exact paragraph when clicked from the left PDF
+  // Align clicked left-side block vertically to the exact eye-line Y coordinate on replica view
   useEffect(() => {
-    if (!focusedBlockId) return;
-    const el = blockElsRef.current.get(focusedBlockId);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  }, [focusedBlockId]);
+    if (!focusSync || focusSync.source !== "left") return;
+    const container = containerRef.current;
+    const el = blockElsRef.current.get(focusSync.blockId);
+    if (!container || !el) return;
 
-  const pages = Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1);
+    const cRect = container.getBoundingClientRect();
+    const desiredTop =
+      focusSync.anchorTop !== null ? focusSync.anchorTop : cRect.top + cRect.height * 0.25;
+    const { actualTop, reachedAnchor } = alignElementToAnchorY(
+      container,
+      el.getBoundingClientRect().top,
+      desiredTop
+    );
+
+    if (!reachedAnchor && !focusSync.isBounceBack) {
+      setFocusedBlockId(focusSync.blockId, {
+        source: "right",
+        anchorTop: actualTop,
+        isBounceBack: true,
+      });
+    }
+  }, [focusSync, setFocusedBlockId]);
+
+  const numPages = docNumPages || pdfDoc?.numPages || 0;
+  const pages = Array.from({ length: numPages }, (_, i) => i + 1);
 
   return (
     <div
       ref={containerRef}
-      className="relative flex-1 h-full overflow-y-auto px-5 py-3"
+      className="relative flex-1 h-full overflow-y-auto px-5 pt-3 pb-[45vh]"
       style={{ backgroundColor: "var(--bg-canvas-area)" }}
     >
       {pages.map((pageNum) => {

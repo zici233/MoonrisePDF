@@ -52,6 +52,7 @@ const DEFAULT_LLM_CONFIG: LLMConfig = {
   autoTranslateVisible: true,
   providerKeys: {},
   providerModels: {},
+  customProviders: [],
 };
 
 function loadInitialLLMConfig(): LLMConfig {
@@ -64,11 +65,22 @@ function loadInitialLLMConfig(): LLMConfig {
       ...parsed,
       providerKeys: parsed.providerKeys || {},
       providerModels: parsed.providerModels || {},
+      customProviders: Array.isArray(parsed.customProviders) ? parsed.customProviders : [],
     };
   } catch {
     return DEFAULT_LLM_CONFIG;
   }
 }
+
+export interface FocusSyncTarget {
+  blockId: string;
+  source: "left" | "right";
+  anchorTop: number | null;
+  seq: number;
+  isBounceBack?: boolean;
+}
+
+let focusSyncSeq = 0;
 
 interface AppState {
   // Document state
@@ -98,10 +110,13 @@ interface AppState {
   // Bidirectional highlight & selection sync
   hoveredBlockId: string | null;
   focusedBlockId: string | null;
+  focusSync: FocusSyncTarget | null;
   selectedQuote: string;
 
   // Parsed academic layout blocks by pageNumber
   pageBlocks: Record<number, ParagraphBlock[]>;
+  // Raw LaTeX source per logical page (populated only for LaTeX documents)
+  rawPageLatex: Record<number, string>;
 
   // Translations keyed by blockId
   translations: Record<string, TranslationEntry>;
@@ -139,12 +154,18 @@ interface AppState {
   addHighlight: (hl: PdfHighlight) => void;
   removeHighlight: (id: string) => void;
   setHoveredBlockId: (id: string | null) => void;
-  setFocusedBlockId: (id: string | null) => void;
+  setFocusedBlockId: (
+    id: string | null,
+    opts?: { source?: "left" | "right"; anchorTop?: number | null; isBounceBack?: boolean }
+  ) => void;
   setSelectedQuote: (quote: string) => void;
 
   setPageBlocks: (pageNumber: number, blocks: ParagraphBlock[]) => void;
+  setAllPageBlocks: (pages: Record<number, ParagraphBlock[]>) => void;
+  setRawPageLatex: (pages: Record<number, string>) => void;
   updateBlockSnapshot: (pageNumber: number, blockId: string, dataUrl: string) => void;
   updateBlockFigureSnapshot: (pageNumber: number, blockId: string, dataUrl: string) => void;
+  updateBlockFigureSnapshots: (pageNumber: number, blockId: string, snapshots: string[]) => void;
 
   hydrateTranslations: (entries: Record<string, TranslationEntry>) => void;
   upsertTranslation: (entry: TranslationEntry) => void;
@@ -187,9 +208,11 @@ export const useAppStore = create<AppState>((set) => ({
 
   hoveredBlockId: null,
   focusedBlockId: null,
+  focusSync: null,
   selectedQuote: "",
 
   pageBlocks: {},
+  rawPageLatex: {},
   translations: {},
 
   summaryMarkdown: "",
@@ -210,6 +233,7 @@ export const useAppStore = create<AppState>((set) => ({
       currentPage: 1,
       jumpTargetPage: 1,
       pageBlocks: {},
+      rawPageLatex: {},
       translations: {},
       highlights: loadHighlightsForHash(meta.fileHash),
       annotationTool: "none",
@@ -220,6 +244,7 @@ export const useAppStore = create<AppState>((set) => ({
       chatStreaming: false,
       hoveredBlockId: null,
       focusedBlockId: null,
+      focusSync: null,
       selectedQuote: "",
     }),
 
@@ -230,9 +255,13 @@ export const useAppStore = create<AppState>((set) => ({
       outlineSource: "none",
       outlineDetecting: false,
       pageBlocks: {},
+      rawPageLatex: {},
       translations: {},
       highlights: [],
       annotationTool: "none",
+      hoveredBlockId: null,
+      focusedBlockId: null,
+      focusSync: null,
       summaryMarkdown: "",
       chatMessages: [],
       chatStreaming: false,
@@ -276,13 +305,33 @@ export const useAppStore = create<AppState>((set) => ({
       return { highlights: next };
     }),
   setHoveredBlockId: (hoveredBlockId) => set({ hoveredBlockId }),
-  setFocusedBlockId: (focusedBlockId) => set({ focusedBlockId }),
+  setFocusedBlockId: (focusedBlockId, opts) =>
+    set(() => {
+      if (!focusedBlockId) {
+        return { focusedBlockId: null, focusSync: null };
+      }
+      focusSyncSeq += 1;
+      return {
+        focusedBlockId,
+        focusSync: {
+          blockId: focusedBlockId,
+          source: opts?.source ?? "left",
+          anchorTop: opts?.anchorTop ?? null,
+          seq: focusSyncSeq,
+          isBounceBack: opts?.isBounceBack,
+        },
+      };
+    }),
   setSelectedQuote: (selectedQuote) => set({ selectedQuote }),
 
   setPageBlocks: (pageNumber, blocks) =>
     set((s) => ({
       pageBlocks: { ...s.pageBlocks, [pageNumber]: blocks },
     })),
+
+  setAllPageBlocks: (pages) => set({ pageBlocks: pages }),
+
+  setRawPageLatex: (rawPageLatex) => set({ rawPageLatex }),
 
   updateBlockSnapshot: (pageNumber, blockId, dataUrl) =>
     set((s) => {
@@ -307,6 +356,22 @@ export const useAppStore = create<AppState>((set) => ({
           ...s.pageBlocks,
           [pageNumber]: list.map((b) =>
             b.id === blockId ? { ...b, figureSnapshot: dataUrl } : b
+          ),
+        },
+      };
+    }),
+
+  updateBlockFigureSnapshots: (pageNumber, blockId, snapshots) =>
+    set((s) => {
+      const list = s.pageBlocks[pageNumber];
+      if (!list || snapshots.length === 0) return s;
+      return {
+        pageBlocks: {
+          ...s.pageBlocks,
+          [pageNumber]: list.map((b) =>
+            b.id === blockId
+              ? { ...b, figureSnapshot: snapshots[0], figureSnapshots: snapshots }
+              : b
           ),
         },
       };

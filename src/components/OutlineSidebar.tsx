@@ -133,9 +133,17 @@ export const OutlineSidebar: React.FC<OutlineSidebarProps> = ({ onRedetectOutlin
               自动识别
             </span>
           )}
+          {outlineSource === "latex" && outline.length > 0 && (
+            <span
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 shrink-0"
+              title="直接解析自 LaTeX 源码的章节结构"
+            >
+              LaTeX 源码
+            </span>
+          )}
         </div>
 
-        {outlineSource !== "embedded" && onRedetectOutline && (
+        {outlineSource !== "embedded" && outlineSource !== "latex" && onRedetectOutline && (
           <button
             type="button"
             disabled={outlineDetecting}

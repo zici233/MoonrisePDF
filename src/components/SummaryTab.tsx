@@ -28,7 +28,7 @@ import {
 } from "../lib/paperReadingSkill";
 
 interface SummaryTabProps {
-  pdfDoc: PDFDocumentProxy;
+  pdfDoc: PDFDocumentProxy | null;
 }
 
 const PREFS_STORAGE_KEY = "moonrise_pdf_summary_prefs_v1";
@@ -120,11 +120,27 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({ pdfDoc }) => {
    * page numbers, figures/tables, and verifiable references without hallucination.
    */
   const extractDigestText = async (): Promise<string> => {
+    const state = useAppStore.getState();
+    const parts: string[] = [];
+    let charBudget = 36000;
+
+    // LaTeX mode: assemble directly from structured parsed blocks
+    if (!pdfDoc) {
+      const total = state.docMeta?.numPages ?? 0;
+      for (let p = 1; p <= total && charBudget > 0; p++) {
+        const blocks = state.pageBlocks[p] ?? [];
+        const pageText = blocks.map((b) => b.text).join("\n");
+        if (!pageText.trim()) continue;
+        const slice = pageText.slice(0, charBudget);
+        parts.push(`--- Page ${p} ---\n${slice}`);
+        charBudget -= slice.length;
+      }
+      return parts.join("\n\n");
+    }
+
     const total = pdfDoc.numPages;
     const includeRawRefs = selectedSections.includes("references");
     const includeMeta = selectedSections.includes("metadata");
-    const parts: string[] = [];
-    let charBudget = 36000;
 
     for (let p = 1; p <= total && charBudget > 0; p++) {
       const page = await pdfDoc.getPage(p);
@@ -194,7 +210,7 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({ pdfDoc }) => {
 
   const handleExport = async () => {
     if (!summaryMarkdown || !docMeta) return;
-    const baseName = docMeta.fileName.replace(/\.pdf$/i, "");
+    const baseName = docMeta.fileName.replace(/\.(pdf|tex|zip|tar\.gz|tgz|tar|gz)$/i, "");
     await exportMarkdownFile(`${baseName}_精读报告.md`, summaryMarkdown);
   };
 

@@ -102,65 +102,102 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
                   : "text-[14px] leading-[1.82] text-slate-800 dark:text-slate-200 text-justify";
 
               const renderFigureSnapshot = () => {
-                if (block.kind !== "caption" || !block.figureSnapshot) return null;
+                if (block.kind !== "caption") return null;
                 const isTable = block.figurePosition === "below";
+                const imgs =
+                  block.figureSnapshots && block.figureSnapshots.length > 0
+                    ? block.figureSnapshots
+                    : block.figureSnapshot
+                    ? [block.figureSnapshot]
+                    : [];
+
+                if (imgs.length === 0) {
+                  if (isTable && block.tableMarkdown) {
+                    return (
+                      <div
+                        className="my-2 overflow-x-auto rounded-md border p-2 text-xs"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="ai-markdown">
+                          <ReactMarkdown
+                            remarkPlugins={[remarkMath, remarkGfm]}
+                            rehypePlugins={[rehypeKatex]}
+                          >
+                            {block.tableMarkdown}
+                          </ReactMarkdown>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return null;
+                }
+
                 const captionLabel = translated || block.text;
                 return (
                   <div
-                    role="button"
-                    tabIndex={0}
-                    title={isTable ? "点击放大查看表格原图" : "点击放大查看插图原图"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setLightbox({
-                        src: block.figureSnapshot!,
-                        caption: captionLabel,
-                        isTable,
-                      });
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setLightbox({
-                          src: block.figureSnapshot!,
-                          caption: captionLabel,
-                          isTable,
-                        });
-                      }
-                    }}
-                    className={`group/img relative my-2 rounded-md border p-2 flex justify-center overflow-hidden cursor-zoom-in transition-shadow hover:shadow-md ${
-                      isTable ? "" : "shadow-xs"
+                    className={`my-2 grid gap-2 ${
+                      imgs.length > 1 ? "grid-cols-2" : "grid-cols-1"
                     }`}
-                    style={{
-                      borderColor: "var(--border-subtle)",
-                      backgroundColor: isTable
-                        ? "transparent"
-                        : theme === "dark"
-                        ? "rgba(255, 255, 255, 0.93)"
-                        : "#ffffff",
-                    }}
                   >
-                    <img
-                      src={block.figureSnapshot}
-                      alt={isTable ? "表格原图" : "插图原图"}
-                      className="max-w-full max-h-[340px] object-contain"
-                      style={
-                        isTable
-                          ? theme === "dark"
-                            ? { filter: "invert(0.88) hue-rotate(180deg)", mixBlendMode: "screen" }
-                            : { mixBlendMode: "multiply" }
-                          : theme === "dark"
-                          ? { filter: "brightness(0.95)" }
-                          : undefined
-                      }
-                    />
-                    <span
-                      className="opacity-0 group-hover/img:opacity-100 absolute right-2 top-2 p-1 rounded text-white transition-opacity pointer-events-none"
-                      style={{ backgroundColor: "rgba(15, 23, 42, 0.65)" }}
-                    >
-                      <ZoomIn className="w-3.5 h-3.5" />
-                    </span>
+                    {imgs.map((src, i) => (
+                      <div
+                        key={`${block.id}-snap-${i}`}
+                        role="button"
+                        tabIndex={0}
+                        title={isTable ? "点击放大查看表格原图" : "点击放大查看插图原图"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLightbox({
+                            src,
+                            caption: captionLabel,
+                            isTable,
+                          });
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setLightbox({
+                              src,
+                              caption: captionLabel,
+                              isTable,
+                            });
+                          }
+                        }}
+                        className={`group/img relative rounded-md border p-2 flex justify-center overflow-hidden cursor-zoom-in transition-shadow hover:shadow-md ${
+                          isTable ? "" : "shadow-xs"
+                        }`}
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          backgroundColor: isTable
+                            ? "transparent"
+                            : theme === "dark"
+                            ? "rgba(255, 255, 255, 0.93)"
+                            : "#ffffff",
+                        }}
+                      >
+                        <img
+                          src={src}
+                          alt={isTable ? "表格原图" : "插图原图"}
+                          className="max-w-full max-h-[340px] object-contain"
+                          style={
+                            isTable
+                              ? theme === "dark"
+                                ? { filter: "invert(0.88) hue-rotate(180deg)", mixBlendMode: "screen" }
+                                : { mixBlendMode: "multiply" }
+                              : theme === "dark"
+                              ? { filter: "brightness(0.95)" }
+                              : undefined
+                          }
+                        />
+                        <span
+                          className="opacity-0 group-hover/img:opacity-100 absolute right-2 top-2 p-1 rounded text-white transition-opacity pointer-events-none"
+                          style={{ backgroundColor: "rgba(15, 23, 42, 0.65)" }}
+                        >
+                          <ZoomIn className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 );
               };
@@ -171,7 +208,10 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
                   ref={(el) => registerBlockEl(block.id, el)}
                   onMouseEnter={() => setHoveredBlockId(block.id)}
                   onMouseLeave={() => setHoveredBlockId(null)}
-                  onClick={() => setFocusedBlockId(block.id)}
+                  onClick={(e) => {
+                    const anchorTop = e.currentTarget.getBoundingClientRect().top;
+                    setFocusedBlockId(block.id, { source: "right", anchorTop });
+                  }}
                   className="group relative rounded-md pl-2.5 pr-7 py-1.5 -mx-2.5 transition-all cursor-pointer"
                   style={highlightStyle}
                 >
@@ -191,6 +231,15 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
                             : { mixBlendMode: "multiply" }
                         }
                       />
+                    </div>
+                  ) : block.kind === "math" && block.text.trim().startsWith("$$") ? (
+                    <div className="replica-markdown my-2 py-1 overflow-x-auto text-center">
+                      <ReactMarkdown
+                        remarkPlugins={[remarkMath, remarkGfm]}
+                        rehypePlugins={[rehypeKatex]}
+                      >
+                        {block.text}
+                      </ReactMarkdown>
                     </div>
                   ) : translated ? (
                     <div
@@ -214,7 +263,8 @@ export const TranslatedReplicaPage: React.FC<TranslatedReplicaPageProps> = React
                     <div
                       onClick={(e) => {
                         e.stopPropagation();
-                        setFocusedBlockId(block.id);
+                        const anchorTop = e.currentTarget.getBoundingClientRect().top;
+                        setFocusedBlockId(block.id, { source: "right", anchorTop });
                         translateSingleBlock(block, false);
                       }}
                       title="点击立即翻译此段"

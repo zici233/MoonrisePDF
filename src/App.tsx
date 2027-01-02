@@ -4,6 +4,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist/types/src/display/api";
 import { Toolbar } from "./components/Toolbar";
 import { OutlineSidebar } from "./components/OutlineSidebar";
 import { PdfViewer } from "./components/PdfViewer";
+import { LatexViewer } from "./components/LatexViewer";
 import { AiSidebar } from "./components/AiSidebar";
 import { EmptyState } from "./components/EmptyState";
 import { SettingsModal } from "./components/SettingsModal";
@@ -11,6 +12,9 @@ import { UpdateModal } from "./components/UpdateModal";
 import { useAppStore } from "./store/useAppStore";
 import { computePdfHash } from "./lib/fileHash";
 import { abortAllLLMRequests } from "./lib/llmClient";
+import { extractArchiveFiles, isSupportedLatexFileName } from "./lib/archiveExtract";
+import { parseLatexProject } from "./lib/latexParser";
+import { resolveLatexFigureAssets } from "./lib/latexAssets";
 import {
   checkLatestRelease,
   loadUpdatePrefs,
@@ -21,7 +25,9 @@ import {
   getLaunchPdfFile,
   loadCachedSummary,
   loadCachedTranslations,
-  pickPdfFile,
+  pickDocumentFile,
+  pickLatexFolder,
+  type OpenedDocumentFile,
 } from "./lib/platform";
 import type { OutlineItem } from "./types";
 
@@ -68,10 +74,12 @@ async function resolveOutlineItems(
 export const App: React.FC = () => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [loadingPdf, setLoadingPdf] = useState(false);
+  const [loadingLabel, setLoadingLabel] = useState("正在高速加载文档...");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [availableRelease, setAvailableRelease] = useState<ReleaseInfo | null>(null);
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
   const outlineAbortRef = useRef<AbortController | null>(null);
+  const docLoadSeqRef = useRef(0);
 
   const runAutoOutlineDetection = useCallback(async (doc: PDFDocumentProxy) => {
     outlineAbortRef.current?.abort();
@@ -97,6 +105,7 @@ export const App: React.FC = () => {
   }, []);
 
   const theme = useAppStore((s) => s.theme);
+  const docMeta = useAppStore((s) => s.docMeta);
   const outlineOpen = useAppStore((s) => s.outlineOpen);
   const aiSidebarOpen = useAppStore((s) => s.aiSidebarOpen);
 
@@ -110,6 +119,8 @@ export const App: React.FC = () => {
 
   const loadPdfBytes = useCallback(
     async (fileName: string, bytes: Uint8Array, filePath?: string) => {
+      const seq = ++docLoadSeqRef.current;
+      setLoadingLabel("正在高速加载 PDF 文档...");
       setLoadingPdf(true);
       setLoadError(null);
       abortAllLLMRequests();
@@ -126,6 +137,10 @@ export const App: React.FC = () => {
         // Pass a copy because PDF.js transfers the ArrayBuffer to the WebWorker
         const task = pdfjsLib.getDocument({ data: bytes.slice() });
         const doc = await task.promise;
+        if (docLoadSeqRef.current !== seq) {
+          await doc.destroy().catch(() => {});
+          return;
+        }
         pdfDocRef.current = doc;
         setPdfDoc(doc);
 
@@ -134,6 +149,7 @@ export const App: React.FC = () => {
           filePath,
           fileHash,
           numPages: doc.numPages,
+          docType: "pdf",
         });
 
         // Hydrate cached translations & literature summary in parallel
@@ -172,28 +188,164 @@ export const App: React.FC = () => {
     [runAutoOutlineDetection]
   );
 
-  const handleOpenFile = useCallback(async () => {
-    const opened = await pickPdfFile();
-    if (!opened) return;
-    await loadPdfBytes(opened.fileName, opened.bytes, opened.filePath);
-  }, [loadPdfBytes]);
+  const loadLatexProjectFiles = useCallback(
+    async (
+      displayName: string,
+      files: Map<string, Uint8Array>,
+      hashSourceBytes: Uint8Array,
+      filePath?: string,
+      preferredMainFile?: string
+    ) => {
+      const seq = ++docLoadSeqRef.current;
+      setLoadingLabel("正在解析 LaTeX 源码与排版结构...");
+      setLoadingPdf(true);
+      setLoadError(null);
+      abortAllLLMRequests();
+      outlineAbortRef.current?.abort();
 
-  const handleDropPdf = useCallback(
-    async (file: File) => {
-      const buf = await file.arrayBuffer();
-      await loadPdfBytes(file.name, new Uint8Array(buf));
+      try {
+        if (pdfDocRef.current) {
+          await pdfDocRef.current.destroy();
+          pdfDocRef.current = null;
+        }
+        setPdfDoc(null);
+
+        const parsed = parseLatexProject(files, preferredMainFile);
+        const hashBytes =
+          hashSourceBytes.byteLength > 0
+            ? hashSourceBytes
+            : new TextEncoder().encode(
+                Array.from(files.keys()).sort().join("|") +
+                  ":" +
+                  parsed.title +
+                  ":" +
+                  parsed.rawPageLatex[1]?.slice(0, 512)
+              );
+        const fileHash = await computePdfHash(hashBytes);
+
+        if (docLoadSeqRef.current !== seq) return;
+
+        const store = useAppStore.getState();
+        store.setDocument({
+          fileName: displayName,
+          filePath,
+          fileHash,
+          numPages: parsed.numPages,
+          title: parsed.title,
+          docType: "latex",
+          mainTexFile: parsed.mainFile,
+          sourceFileCount: files.size,
+        });
+        store.setAllPageBlocks(parsed.pages);
+        store.setRawPageLatex(parsed.rawPageLatex);
+        store.setOutline(parsed.outline, parsed.outline.length > 0 ? "latex" : "none");
+
+        // Hydrate cached translations & literature summary in parallel
+        const [cachedTrans, cachedSummary] = await Promise.all([
+          loadCachedTranslations(fileHash),
+          loadCachedSummary(fileHash),
+        ]);
+        if (docLoadSeqRef.current !== seq) return;
+        if (Object.keys(cachedTrans).length > 0) {
+          useAppStore.getState().hydrateTranslations(cachedTrans);
+        }
+        if (cachedSummary) {
+          useAppStore.getState().setSummaryMarkdown(cachedSummary);
+          useAppStore.getState().setSummaryStatus("done", null);
+        }
+
+        // Resolve figure images (PNG/JPG/SVG/vector PDFs) asynchronously so text renders immediately
+        if (Object.keys(parsed.figureAssetRefs).length > 0) {
+          void resolveLatexFigureAssets(files, parsed.figureAssetRefs).then((resolved) => {
+            if (docLoadSeqRef.current !== seq) return;
+            const s = useAppStore.getState();
+            for (const [blockId, snapshots] of Object.entries(resolved)) {
+              const m = blockId.match(/^p-(\d+)-/);
+              if (!m) continue;
+              s.updateBlockFigureSnapshots(Number(m[1]), blockId, snapshots);
+            }
+          });
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLoadError(`无法解析 LaTeX 源码：${msg}`);
+      } finally {
+        setLoadingPdf(false);
+      }
     },
-    [loadPdfBytes]
+    []
   );
 
-  // Check if launched via Windows double-click on a .pdf file
+  const loadOpenedDocument = useCallback(
+    async (opened: OpenedDocumentFile) => {
+      if (opened.kind === "pdf") {
+        await loadPdfBytes(opened.fileName, opened.bytes, opened.filePath);
+        return;
+      }
+      if (opened.kind === "latex-folder" && opened.projectFiles) {
+        await loadLatexProjectFiles(
+          opened.fileName,
+          opened.projectFiles,
+          opened.bytes,
+          opened.filePath,
+          opened.preferredMainFile
+        );
+        return;
+      }
+      try {
+        setLoadingLabel("正在解压 LaTeX 源码包...");
+        setLoadingPdf(true);
+        setLoadError(null);
+        const extracted = await extractArchiveFiles(opened.fileName, opened.bytes);
+        await loadLatexProjectFiles(
+          opened.fileName,
+          extracted,
+          opened.bytes,
+          opened.filePath,
+          opened.preferredMainFile
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLoadError(`无法打开 LaTeX 压缩包：${msg}`);
+        setLoadingPdf(false);
+      }
+    },
+    [loadLatexProjectFiles, loadPdfBytes]
+  );
+
+  const handleOpenFile = useCallback(async () => {
+    const opened = await pickDocumentFile();
+    if (!opened) return;
+    await loadOpenedDocument(opened);
+  }, [loadOpenedDocument]);
+
+  const handleOpenLatexFolder = useCallback(async () => {
+    const opened = await pickLatexFolder();
+    if (!opened) return;
+    await loadOpenedDocument(opened);
+  }, [loadOpenedDocument]);
+
+  const handleDropFile = useCallback(
+    async (file: File) => {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      await loadOpenedDocument({
+        fileName: file.name,
+        bytes,
+        kind: isSupportedLatexFileName(file.name) ? "latex-file" : "pdf",
+      });
+    },
+    [loadOpenedDocument]
+  );
+
+  // Check if launched via Windows double-click on a .pdf or LaTeX file
   useEffect(() => {
     getLaunchPdfFile().then((opened) => {
       if (opened) {
-        loadPdfBytes(opened.fileName, opened.bytes, opened.filePath);
+        void loadOpenedDocument(opened);
       }
     });
-  }, [loadPdfBytes]);
+  }, [loadOpenedDocument]);
 
   // Global keyboard shortcuts (Ctrl+O open, Ctrl+F search, Ctrl+\ toggle AI sidebar)
   useEffect(() => {
@@ -254,14 +406,17 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Allow dropping a new PDF anywhere on the app window
+  // Allow dropping a PDF or LaTeX source file/archive anywhere on the app window
   const handleWindowDrop = (e: React.DragEvent) => {
     e.preventDefault();
-    const file = Array.from(e.dataTransfer.files).find((f) =>
-      f.name.toLowerCase().endsWith(".pdf")
-    );
-    if (file) handleDropPdf(file);
+    const file = Array.from(e.dataTransfer.files).find((f) => {
+      const low = f.name.toLowerCase();
+      return low.endsWith(".pdf") || isSupportedLatexFileName(low);
+    });
+    if (file) void handleDropFile(file);
   };
+
+  const isLatexOpen = docMeta?.docType === "latex";
 
   return (
     <div
@@ -276,7 +431,7 @@ export const App: React.FC = () => {
         {loadingPdf && (
           <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/20 backdrop-blur-[1px]">
             <div className="px-4 py-2.5 rounded-lg bg-white dark:bg-slate-800 shadow-lg text-xs font-medium">
-              正在高速加载 PDF 文档...
+              {loadingLabel}
             </div>
           </div>
         )}
@@ -297,8 +452,18 @@ export const App: React.FC = () => {
             <PdfViewer pdfDoc={pdfDoc} />
             {aiSidebarOpen && <AiSidebar pdfDoc={pdfDoc} />}
           </>
+        ) : isLatexOpen ? (
+          <>
+            {outlineOpen && <OutlineSidebar />}
+            <LatexViewer />
+            {aiSidebarOpen && <AiSidebar pdfDoc={null} />}
+          </>
         ) : (
-          <EmptyState onOpenFile={handleOpenFile} onDropPdf={handleDropPdf} />
+          <EmptyState
+            onOpenFile={handleOpenFile}
+            onOpenLatexFolder={handleOpenLatexFolder}
+            onDropFile={handleDropFile}
+          />
         )}
       </main>
 

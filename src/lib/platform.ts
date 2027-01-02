@@ -1,9 +1,20 @@
 import type { LLMConfig, TranslationEntry } from "../types";
+import { isSupportedLatexFileName, normalizeArchivePath } from "./archiveExtract";
+import { buildApiEndpoints, cleanApiKey } from "./providerImport";
 
 export interface OpenedPdfFile {
   fileName: string;
   filePath?: string;
   bytes: Uint8Array;
+}
+
+export interface OpenedDocumentFile {
+  fileName: string;
+  filePath?: string;
+  bytes: Uint8Array;
+  kind: "pdf" | "latex-file" | "latex-folder";
+  projectFiles?: Map<string, Uint8Array>;
+  preferredMainFile?: string;
 }
 
 export interface ChatCompletionMessage {
@@ -21,33 +32,97 @@ function toUint8Array(raw: ArrayBuffer | Uint8Array | number[]): Uint8Array {
   return new Uint8Array(raw);
 }
 
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function getParentDir(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  return idx <= 0 ? "" : normalized.slice(0, idx);
+}
+
+async function loadTauriLatexDirectory(dirPath: string): Promise<Map<string, Uint8Array>> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const rows = await invoke<Array<{ path: string; content_base64: string }>>(
+    "read_latex_directory",
+    { dirPath }
+  );
+  const map = new Map<string, Uint8Array>();
+  for (const row of rows) {
+    map.set(normalizeArchivePath(row.path), base64ToBytes(row.content_base64));
+  }
+  return map;
+}
+
 /**
- * Open a PDF file via Tauri native dialog or browser file picker.
+ * Open a PDF or LaTeX source file/archive via Tauri native dialog or browser file picker.
  */
-export async function pickPdfFile(): Promise<OpenedPdfFile | null> {
+export async function pickDocumentFile(): Promise<OpenedDocumentFile | null> {
   if (isTauriRuntime()) {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const { invoke } = await import("@tauri-apps/api/core");
     const selected = await open({
       multiple: false,
-      filters: [{ name: "PDF 文档", extensions: ["pdf"] }],
+      filters: [
+        {
+          name: "学术论文 (PDF / LaTeX)",
+          extensions: ["pdf", "tex", "zip", "tar", "gz", "tgz"],
+        },
+        { name: "PDF 文档", extensions: ["pdf"] },
+        { name: "LaTeX 源码或压缩包", extensions: ["tex", "zip", "tar", "gz", "tgz"] },
+      ],
     });
     if (!selected || typeof selected !== "string") return null;
     const raw = await invoke<ArrayBuffer | Uint8Array | number[]>("read_pdf_bytes", {
       path: selected,
     });
+    const bytes = toUint8Array(raw);
     const fileName = selected.split(/[\\/]/).pop() || "document.pdf";
+    const isLatex = isSupportedLatexFileName(fileName);
+
+    if (isLatex && fileName.toLowerCase().endsWith(".tex")) {
+      // Automatically read sibling project files so \input and \includegraphics work seamlessly
+      const parentDir = getParentDir(selected);
+      if (parentDir) {
+        try {
+          const projectFiles = await loadTauriLatexDirectory(parentDir);
+          if (projectFiles.size > 0) {
+            if (!projectFiles.has(normalizeArchivePath(fileName))) {
+              projectFiles.set(normalizeArchivePath(fileName), bytes);
+            }
+            return {
+              fileName,
+              filePath: selected,
+              bytes,
+              kind: "latex-folder",
+              projectFiles,
+              preferredMainFile: fileName,
+            };
+          }
+        } catch {
+          // Fall back to single .tex file
+        }
+      }
+    }
+
     return {
       fileName,
       filePath: selected,
-      bytes: toUint8Array(raw),
+      bytes,
+      kind: isLatex ? "latex-file" : "pdf",
     };
   }
 
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = "application/pdf,.pdf";
+    input.accept = "application/pdf,.pdf,.tex,.zip,.tar,.gz,.tgz,.tar.gz";
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) {
@@ -55,9 +130,69 @@ export async function pickPdfFile(): Promise<OpenedPdfFile | null> {
         return;
       }
       const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
       resolve({
         fileName: file.name,
-        bytes: new Uint8Array(buffer),
+        bytes,
+        kind: isSupportedLatexFileName(file.name) ? "latex-file" : "pdf",
+      });
+    };
+    input.click();
+  });
+}
+
+/** Backwards-compatible alias */
+export async function pickPdfFile(): Promise<OpenedPdfFile | null> {
+  const doc = await pickDocumentFile();
+  return doc ? { fileName: doc.fileName, filePath: doc.filePath, bytes: doc.bytes } : null;
+}
+
+/**
+ * Open a local LaTeX project folder (supports \input, \bibliography, and \includegraphics).
+ */
+export async function pickLatexFolder(): Promise<OpenedDocumentFile | null> {
+  if (isTauriRuntime()) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({ directory: true, multiple: false });
+    if (!selected || typeof selected !== "string") return null;
+    const projectFiles = await loadTauriLatexDirectory(selected);
+    const folderName = selected.split(/[\\/]/).filter(Boolean).pop() || "latex-project";
+    return {
+      fileName: folderName,
+      filePath: selected,
+      bytes: new Uint8Array(),
+      kind: "latex-folder",
+      projectFiles,
+    };
+  }
+
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.setAttribute("webkitdirectory", "");
+    input.multiple = true;
+    input.onchange = async () => {
+      const list = Array.from(input.files || []);
+      if (list.length === 0) {
+        resolve(null);
+        return;
+      }
+      const projectFiles = new Map<string, Uint8Array>();
+      let folderName = "latex-project";
+      for (const file of list) {
+        const rel = normalizeArchivePath(file.webkitRelativePath || file.name);
+        if (!folderName || folderName === "latex-project") {
+          const first = rel.split("/")[0];
+          if (first) folderName = first;
+        }
+        const buf = await file.arrayBuffer();
+        projectFiles.set(rel, new Uint8Array(buf));
+      }
+      resolve({
+        fileName: folderName,
+        bytes: new Uint8Array(),
+        kind: "latex-folder",
+        projectFiles,
       });
     };
     input.click();
@@ -65,9 +200,9 @@ export async function pickPdfFile(): Promise<OpenedPdfFile | null> {
 }
 
 /**
- * Check if app was launched by double-clicking a .pdf file on Windows (Tauri CLI args).
+ * Check if app was launched by double-clicking a .pdf or LaTeX file on Windows (Tauri CLI args).
  */
-export async function getLaunchPdfFile(): Promise<OpenedPdfFile | null> {
+export async function getLaunchPdfFile(): Promise<OpenedDocumentFile | null> {
   if (!isTauriRuntime()) return null;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -76,11 +211,39 @@ export async function getLaunchPdfFile(): Promise<OpenedPdfFile | null> {
     const raw = await invoke<ArrayBuffer | Uint8Array | number[]>("read_pdf_bytes", {
       path,
     });
+    const bytes = toUint8Array(raw);
     const fileName = path.split(/[\\/]/).pop() || "document.pdf";
+    const isLatex = isSupportedLatexFileName(fileName);
+
+    if (isLatex && fileName.toLowerCase().endsWith(".tex")) {
+      const parentDir = getParentDir(path);
+      if (parentDir) {
+        try {
+          const projectFiles = await loadTauriLatexDirectory(parentDir);
+          if (projectFiles.size > 0) {
+            if (!projectFiles.has(normalizeArchivePath(fileName))) {
+              projectFiles.set(normalizeArchivePath(fileName), bytes);
+            }
+            return {
+              fileName,
+              filePath: path,
+              bytes,
+              kind: "latex-folder",
+              projectFiles,
+              preferredMainFile: fileName,
+            };
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     return {
       fileName,
       filePath: path,
-      bytes: toUint8Array(raw),
+      bytes,
+      kind: isLatex ? "latex-file" : "pdf",
     };
   } catch {
     return null;
@@ -104,6 +267,80 @@ export async function exportMarkdownFile(defaultName: string, content: string): 
   }
 
   const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = defaultName;
+  a.click();
+  URL.revokeObjectURL(url);
+  return true;
+}
+
+/**
+ * Pick a local API config text file (.json / .env / .toml / .txt) for CC Switch style import.
+ */
+export async function pickConfigTextFile(): Promise<{
+  fileName: string;
+  content: string;
+} | null> {
+  if (isTauriRuntime()) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const selected = await open({
+      multiple: false,
+      filters: [
+        {
+          name: "配置文件 (JSON / ENV / TOML / TXT)",
+          extensions: ["json", "env", "toml", "txt"],
+        },
+      ],
+    });
+    if (!selected || typeof selected !== "string") return null;
+    const raw = await invoke<ArrayBuffer | Uint8Array | number[]>("read_pdf_bytes", {
+      path: selected,
+    });
+    const bytes = toUint8Array(raw);
+    const fileName = selected.split(/[\\/]/).pop() || "config.json";
+    return {
+      fileName,
+      content: new TextDecoder("utf-8", { fatal: false }).decode(bytes),
+    };
+  }
+
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json,.env,.toml,.txt,application/json,text/plain";
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) {
+        resolve(null);
+        return;
+      }
+      const content = await file.text();
+      resolve({ fileName: file.name, content });
+    };
+    input.click();
+  });
+}
+
+/**
+ * Export provider backup JSON to disk.
+ */
+export async function exportJsonFile(defaultName: string, content: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+    const target = await save({
+      defaultPath: defaultName,
+      filters: [{ name: "JSON 备份", extensions: ["json"] }],
+    });
+    if (!target) return false;
+    await writeTextFile(target, content);
+    return true;
+  }
+
+  const blob = new Blob([content], { type: "application/json;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -222,31 +459,48 @@ export async function saveCachedSummary(fileHash: string, content: string): Prom
 
 export async function fetchProviderModels(config: LLMConfig): Promise<string[]> {
   const protocol = config.protocol || "openai";
-  const base = config.baseUrl.replace(/\/+$/, "");
-  const endpoint = `${base}/models`;
+  const keyClean = cleanApiKey(config.apiKey);
+  const { modelsEndpoint: endpoint } = buildApiEndpoints(config.baseUrl, protocol);
 
   if (isTauriRuntime()) {
     const { invoke } = await import("@tauri-apps/api/core");
     return await invoke<string[]>("llm_fetch_models", {
       protocol,
       endpoint,
-      apiKey: config.apiKey,
+      apiKey: keyClean,
     });
   }
 
-  const headers: Record<string, string> = {};
-  if (protocol === "anthropic") {
-    if (config.apiKey.trim()) headers["x-api-key"] = config.apiKey.trim();
-    headers["anthropic-version"] = "2023-06-01";
-    headers["anthropic-dangerous-direct-browser-access"] = "true";
-  } else if (config.apiKey.trim()) {
-    headers["Authorization"] = `Bearer ${config.apiKey.trim()}`;
-  }
+  // Browser fallback: align with CC Switch / Claude Code / New API auth headers + 401/403 retry
+  const buildHeaders = (useBearer: boolean): Record<string, string> => {
+    const h: Record<string, string> = {};
+    if (protocol === "anthropic") {
+      if (keyClean) {
+        if (useBearer) h["Authorization"] = `Bearer ${keyClean}`;
+        else h["x-api-key"] = keyClean;
+      }
+      h["anthropic-version"] = "2023-06-01";
+      h["anthropic-dangerous-direct-browser-access"] = "true";
+    } else if (keyClean) {
+      h["Authorization"] = `Bearer ${keyClean}`;
+    }
+    return h;
+  };
 
-  const res = await fetch(endpoint, { method: "GET", headers });
+  let useBearer = protocol === "anthropic" ? !keyClean.startsWith("sk-ant-") : true;
+  let res = await fetch(endpoint, { method: "GET", headers: buildHeaders(useBearer) });
+  if (
+    !res.ok &&
+    protocol === "anthropic" &&
+    keyClean &&
+    (res.status === 401 || res.status === 403)
+  ) {
+    useBearer = !useBearer;
+    res = await fetch(endpoint, { method: "GET", headers: buildHeaders(useBearer) });
+  }
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`拉取模型失败 (${res.status}): ${errText.slice(0, 180) || res.statusText}`);
+    throw new Error(`拉取模型失败 (${res.status}): ${errText.slice(0, 260) || res.statusText}`);
   }
   const json = await res.json();
   const list: string[] = [];
@@ -275,9 +529,8 @@ export async function streamChatCompletion(
   onModel?: (actualModel: string) => void
 ): Promise<string> {
   const protocol = config.protocol || "openai";
-  const base = config.baseUrl.replace(/\/+$/, "");
-  const endpoint =
-    protocol === "anthropic" ? `${base}/messages` : `${base}/chat/completions`;
+  const keyClean = cleanApiKey(config.apiKey);
+  const { chatEndpoint: endpoint } = buildApiEndpoints(config.baseUrl, protocol);
 
   if (isTauriRuntime()) {
     const { invoke, Channel } = await import("@tauri-apps/api/core");
@@ -304,7 +557,7 @@ export async function streamChatCompletion(
         requestId,
         protocol,
         endpoint,
-        apiKey: config.apiKey,
+        apiKey: keyClean,
         model: config.model,
         temperature: config.temperature,
         messages,
@@ -317,8 +570,21 @@ export async function streamChatCompletion(
   }
 
   // Browser fallback via Fetch ReadableStream
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+  const buildHeaders = (useBearer: boolean): Record<string, string> => {
+    const h: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (protocol === "anthropic") {
+      if (keyClean) {
+        if (useBearer) h["Authorization"] = `Bearer ${keyClean}`;
+        else h["x-api-key"] = keyClean;
+      }
+      h["anthropic-version"] = "2023-06-01";
+      h["anthropic-dangerous-direct-browser-access"] = "true";
+    } else if (keyClean) {
+      h["Authorization"] = `Bearer ${keyClean}`;
+    }
+    return h;
   };
 
   const modelLower = config.model.toLowerCase();
@@ -358,49 +624,42 @@ export async function streamChatCompletion(
     };
   };
 
-  if (protocol === "anthropic") {
-    if (config.apiKey.trim()) {
-      headers["x-api-key"] = config.apiKey.trim();
-    }
-    headers["anthropic-version"] = "2023-06-01";
-    headers["anthropic-dangerous-direct-browser-access"] = "true";
-  } else if (config.apiKey.trim()) {
-    headers["Authorization"] = `Bearer ${config.apiKey.trim()}`;
-  }
-
+  let useBearer = protocol === "anthropic" ? !keyClean.startsWith("sk-ant-") : true;
+  let triedAltAuth = false;
   let includeTemp = !omitTempInitially;
-  let response = await fetch(endpoint, {
-    method: "POST",
-    headers,
-    signal,
-    body: JSON.stringify(buildRequestBody(includeTemp)),
-  });
+  let response: Response;
 
-  if (!response.ok) {
+  while (true) {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: buildHeaders(useBearer),
+      signal,
+      body: JSON.stringify(buildRequestBody(includeTemp)),
+    });
+    if (response.ok) break;
+
     const errText = await response.text().catch(() => "");
+    if (
+      protocol === "anthropic" &&
+      !triedAltAuth &&
+      keyClean &&
+      (response.status === 401 || response.status === 403)
+    ) {
+      triedAltAuth = true;
+      useBearer = !useBearer;
+      continue;
+    }
     if (
       includeTemp &&
       response.status === 400 &&
       errText.toLowerCase().includes("temperature")
     ) {
       includeTemp = false;
-      response = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        signal,
-        body: JSON.stringify(buildRequestBody(false)),
-      });
-      if (!response.ok) {
-        const retryErr = await response.text().catch(() => "");
-        throw new Error(
-          `API 请求失败 (${response.status}): ${retryErr.slice(0, 220) || response.statusText}`
-        );
-      }
-    } else {
-      throw new Error(
-        `API 请求失败 (${response.status}): ${errText.slice(0, 220) || response.statusText}`
-      );
+      continue;
     }
+    throw new Error(
+      `API 请求失败 (${response.status}): ${errText.slice(0, 320) || response.statusText}`
+    );
   }
 
   const reader = response.body?.getReader();

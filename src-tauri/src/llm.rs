@@ -26,6 +26,21 @@ pub struct StreamManager {
     pub cancellations: Mutex<HashMap<String, oneshot::Sender<()>>>,
 }
 
+/// Cleans user/imported API keys to match CC Switch & Claude Code behavior:
+/// trims whitespace, strips accidental wrapping quotes, and strips leading "Bearer ".
+fn clean_api_key(raw: &str) -> String {
+    let mut s = raw.trim();
+    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
+        || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
+    {
+        s = s[1..s.len() - 1].trim();
+    }
+    if s.len() >= 7 && s[..7].eq_ignore_ascii_case("bearer ") {
+        s = s[7..].trim();
+    }
+    s.to_string()
+}
+
 impl StreamManager {
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
@@ -64,6 +79,12 @@ impl StreamManager {
         }
 
         let is_anthropic = protocol == "anthropic";
+        let key_clean = clean_api_key(&api_key);
+        // Align with CC Switch / Claude Code / One API / New API relays:
+        // Official Anthropic keys (sk-ant-*) default to x-api-key; relay tokens (ANTHROPIC_AUTH_TOKEN)
+        // default to Authorization: Bearer, with automatic 401/403 header fallback.
+        let mut use_bearer_for_anthropic = !key_clean.starts_with("sk-ant-");
+        let mut tried_alt_auth = false;
 
         let model_lower = model.to_lowercase();
         let omit_temp_initially = model_lower.starts_with("o1")
@@ -110,18 +131,22 @@ impl StreamManager {
             }
         };
 
-        let build_req = |body: &serde_json::Value| {
+        let build_req = |body: &serde_json::Value, use_bearer: bool| {
             let mut req = self
                 .client
                 .post(&endpoint)
                 .header("Content-Type", "application/json");
             if is_anthropic {
-                if !api_key.trim().is_empty() {
-                    req = req.header("x-api-key", api_key.trim());
+                if !key_clean.is_empty() {
+                    if use_bearer {
+                        req = req.header("Authorization", format!("Bearer {}", key_clean));
+                    } else {
+                        req = req.header("x-api-key", &key_clean);
+                    }
                 }
                 req = req.header("anthropic-version", "2023-06-01");
-            } else if !api_key.trim().is_empty() {
-                req = req.header("Authorization", format!("Bearer {}", api_key.trim()));
+            } else if !key_clean.is_empty() {
+                req = req.header("Authorization", format!("Bearer {}", key_clean));
             }
             req.json(body)
         };
@@ -129,7 +154,7 @@ impl StreamManager {
         let mut include_temp = !omit_temp_initially;
         let res = loop {
             let body = build_body(include_temp);
-            let send_fut = build_req(&body).send();
+            let send_fut = build_req(&body, use_bearer_for_anthropic).send();
             let resp = tokio::select! {
                 _ = &mut cancel_rx => {
                     self.cleanup(&request_id);
@@ -152,6 +177,16 @@ impl StreamManager {
 
             let status = resp.status();
             let err_body = resp.text().await.unwrap_or_default();
+            if is_anthropic
+                && !tried_alt_auth
+                && !key_clean.is_empty()
+                && (status.as_u16() == 401 || status.as_u16() == 403)
+            {
+                // Auto-retry once with alternate Anthropic auth header (Bearer <-> x-api-key)
+                tried_alt_auth = true;
+                use_bearer_for_anthropic = !use_bearer_for_anthropic;
+                continue;
+            }
             if include_temp
                 && status.as_u16() == 400
                 && err_body.to_lowercase().contains("temperature")
@@ -243,25 +278,47 @@ impl StreamManager {
         endpoint: String,
         api_key: String,
     ) -> Result<Vec<String>, String> {
-        let mut req = self.client.get(&endpoint).timeout(Duration::from_secs(20));
-        if protocol == "anthropic" {
-            if !api_key.trim().is_empty() {
-                req = req.header("x-api-key", api_key.trim());
-            }
-            req = req.header("anthropic-version", "2023-06-01");
-        } else if !api_key.trim().is_empty() {
-            req = req.header("Authorization", format!("Bearer {}", api_key.trim()));
-        }
+        let is_anthropic = protocol == "anthropic";
+        let key_clean = clean_api_key(&api_key);
+        let mut use_bearer_for_anthropic = !key_clean.starts_with("sk-ant-");
+        let mut tried_alt_auth = false;
 
-        let res = req
-            .send()
-            .await
-            .map_err(|e| format!("拉取模型列表失败: {}", e))?;
-        if !res.status().is_success() {
-            let status = res.status();
-            let err_body = res.text().await.unwrap_or_default();
+        let res = loop {
+            let mut req = self.client.get(&endpoint).timeout(Duration::from_secs(20));
+            if is_anthropic {
+                if !key_clean.is_empty() {
+                    if use_bearer_for_anthropic {
+                        req = req.header("Authorization", format!("Bearer {}", key_clean));
+                    } else {
+                        req = req.header("x-api-key", &key_clean);
+                    }
+                }
+                req = req.header("anthropic-version", "2023-06-01");
+            } else if !key_clean.is_empty() {
+                req = req.header("Authorization", format!("Bearer {}", key_clean));
+            }
+
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("拉取模型列表失败: {}", e))?;
+            if resp.status().is_success() {
+                break resp;
+            }
+
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            if is_anthropic
+                && !tried_alt_auth
+                && !key_clean.is_empty()
+                && (status.as_u16() == 401 || status.as_u16() == 403)
+            {
+                tried_alt_auth = true;
+                use_bearer_for_anthropic = !use_bearer_for_anthropic;
+                continue;
+            }
             return Err(format!("接口返回错误 ({}): {}", status, err_body));
-        }
+        };
 
         let json: serde_json::Value = res
             .json()

@@ -3,6 +3,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist/types/src/display/api";
 import { Sparkles, Copy, Check } from "lucide-react";
 import { PdfPage } from "./PdfPage";
 import { useAppStore } from "../store/useAppStore";
+import { alignElementToAnchorY } from "../lib/scrollSync";
 import type { PageDimensions } from "../types";
 
 interface PdfViewerProps {
@@ -25,10 +26,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ pdfDoc }) => {
   const scale = useAppStore((s) => s.scale);
   const theme = useAppStore((s) => s.theme);
   const searchQuery = useAppStore((s) => s.searchQuery);
-  const focusedBlockId = useAppStore((s) => s.focusedBlockId);
+  const focusSync = useAppStore((s) => s.focusSync);
   const annotationTool = useAppStore((s) => s.annotationTool);
 
   const setCurrentPage = useAppStore((s) => s.setCurrentPage);
+  const setFocusedBlockId = useAppStore((s) => s.setFocusedBlockId);
   const requestJumpToPage = useAppStore((s) => s.requestJumpToPage);
   const setScale = useAppStore((s) => s.setScale);
   const setAiSidebarOpen = useAppStore((s) => s.setAiSidebarOpen);
@@ -123,23 +125,39 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ pdfDoc }) => {
     requestJumpToPage(null);
   }, [jumpTargetPage, requestJumpToPage, setCurrentPage]);
 
-  // Smoothly scroll left PDF to focused block when clicked from right translation sidebar
+  // Align left PDF block vertically to the exact eye-line Y coordinate clicked on the right sidebar
   useEffect(() => {
-    if (!focusedBlockId) return;
-    const match = focusedBlockId.match(/^p-(\d+)-/);
+    if (!focusSync || focusSync.source !== "right") return;
+    const match = focusSync.blockId.match(/^p-(\d+)-/);
     if (!match) return;
     const targetPage = Number(match[1]);
     const pageEl = pageElsRef.current.get(targetPage);
     const blocks = useAppStore.getState().pageBlocks[targetPage];
-    const block = blocks?.find((b) => b.id === focusedBlockId);
+    const block = blocks?.find((b) => b.id === focusSync.blockId);
     const container = containerRef.current;
 
-    if (pageEl && block && container) {
-      const targetOffset =
-        pageEl.offsetTop + block.bbox.y * pageEl.clientHeight - container.clientHeight * 0.25;
-      container.scrollTo({ top: Math.max(0, targetOffset), behavior: "smooth" });
+    if (!pageEl || !block || !container) return;
+
+    const cRect = container.getBoundingClientRect();
+    const blockTopClientY =
+      pageEl.getBoundingClientRect().top + block.bbox.y * pageEl.clientHeight;
+    const desiredTop =
+      focusSync.anchorTop !== null ? focusSync.anchorTop : cRect.top + cRect.height * 0.25;
+
+    const { actualTop, reachedAnchor } = alignElementToAnchorY(
+      container,
+      blockTopClientY,
+      desiredTop
+    );
+
+    if (!reachedAnchor && !focusSync.isBounceBack) {
+      setFocusedBlockId(focusSync.blockId, {
+        source: "left",
+        anchorTop: actualTop,
+        isBounceBack: true,
+      });
     }
-  }, [focusedBlockId]);
+  }, [focusSync, setFocusedBlockId]);
 
   // Ctrl + Wheel zoom support
   useEffect(() => {
@@ -209,7 +227,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ pdfDoc }) => {
       ref={containerRef}
       onMouseUp={handleMouseUp}
       onMouseDown={() => setSelectionPopup(null)}
-      className={`relative flex-1 h-full overflow-auto px-6 py-4 ${filterClass}`}
+      className={`relative flex-1 h-full overflow-auto px-6 pt-4 pb-[45vh] ${filterClass}`}
       style={{ backgroundColor: "var(--bg-canvas-area)" }}
     >
       {pages.map((pageNum) => {

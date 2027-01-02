@@ -97,7 +97,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onOpenFile }) => {
         <button
           type="button"
           onClick={onOpenFile}
-          title="打开本地 PDF (Ctrl+O)"
+          title="打开 PDF / LaTeX 源码 (Ctrl+O)"
           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors cursor-pointer shrink-0"
         >
           <FolderOpen className="w-4 h-4 text-blue-500" />
@@ -121,10 +121,15 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onOpenFile }) => {
 
             <span
               className="text-xs font-medium truncate opacity-80 ml-1 max-w-[260px]"
-              title={docMeta.fileName}
+              title={docMeta.title || docMeta.fileName}
             >
               {docMeta.fileName}
             </span>
+            {docMeta.docType === "latex" && (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                LaTeX
+              </span>
+            )}
           </>
         )}
       </div>
@@ -190,7 +195,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onOpenFile }) => {
             </button>
           </div>
 
-          {/* Highlighter & Eraser Annotation Tools */}
+          {/* Highlighter & Eraser Annotation Tools (PDF mode) */}
+          {docMeta.docType !== "latex" && (
           <div className="flex items-center gap-0.5 rounded-md px-1 py-0.5 bg-slate-100/80 dark:bg-slate-800/80">
             <button
               type="button"
@@ -241,6 +247,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onOpenFile }) => {
               <Eraser className="w-3.5 h-3.5" />
             </button>
           </div>
+          )}
 
           {/* Inline quick search */}
           {searchOpen ? (

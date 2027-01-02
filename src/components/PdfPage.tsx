@@ -92,6 +92,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const highlightColor = useAppStore((s) => s.highlightColor);
     const allHighlights = useAppStore((s) => s.highlights);
 
+    const setCurrentPage = useAppStore((s) => s.setCurrentPage);
     const setHoveredBlockId = useAppStore((s) => s.setHoveredBlockId);
     const setFocusedBlockId = useAppStore((s) => s.setFocusedBlockId);
     const setPageBlocks = useAppStore((s) => s.setPageBlocks);
@@ -498,7 +499,16 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
                       title="点击定位右侧对应译文"
                       onMouseEnter={() => setHoveredBlockId(block.id)}
                       onMouseLeave={() => setHoveredBlockId(null)}
-                      onClick={() => setFocusedBlockId(block.id)}
+                      onClick={(e) => {
+                        const pageEl = pageContainerRef.current;
+                        const anchorTop = pageEl
+                          ? pageEl.getBoundingClientRect().top + block.bbox.y * pageEl.clientHeight
+                          : e.currentTarget.getBoundingClientRect().top;
+                        if (pageNumber !== useAppStore.getState().currentPage) {
+                          setCurrentPage(pageNumber);
+                        }
+                        setFocusedBlockId(block.id, { source: "left", anchorTop });
+                      }}
                       className={`pointer-events-auto absolute -left-3 w-2 h-2 rounded-full transition-all cursor-pointer ${
                         isActive
                           ? "bg-blue-500 scale-125 opacity-100"

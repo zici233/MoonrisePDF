@@ -13,6 +13,8 @@ export interface PdfHighlight {
   createdAt: number;
 }
 
+export type DocumentType = "pdf" | "latex";
+
 export type AiTab = "translate" | "replica" | "summary" | "chat";
 
 export type TranslationViewMode = "cards" | "replica";
@@ -48,6 +50,12 @@ export interface ParagraphBlock {
   figurePosition?: "above" | "below";
   /** Auto-trimmed base64 PNG data URL cropped from the rendered PDF canvas */
   figureSnapshot?: string;
+  /** Multiple subfigure data URLs for LaTeX multi-panel figures */
+  figureSnapshots?: string[];
+  /** GFM Markdown table parsed from LaTeX tabular environments */
+  tableMarkdown?: string;
+  /** Original LaTeX snippet for source inspection */
+  rawLatex?: string;
 }
 
 export interface TranslationEntry {
@@ -59,7 +67,7 @@ export interface TranslationEntry {
   error?: string;
 }
 
-export type OutlineSource = "embedded" | "auto" | "none";
+export type OutlineSource = "embedded" | "auto" | "latex" | "none";
 
 export interface OutlineItem {
   title: string;
@@ -77,6 +85,17 @@ export interface ChatMessage {
 
 export type ProviderProtocol = "openai" | "anthropic";
 
+export interface SavedProviderProfile {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  source?: "manual" | "ccswitch" | "json" | "env" | "toml" | "curl";
+  createdAt: number;
+}
+
 export interface LLMConfig {
   providerId: string;
   providerName: string;
@@ -92,6 +111,8 @@ export interface LLMConfig {
   providerKeys: Record<string, string>;
   /** Independently persisted last-used model keyed by providerId */
   providerModels: Record<string, string>;
+  /** User-created or imported (CC Switch / JSON / .env / TOML / curl) provider profiles */
+  customProviders?: SavedProviderProfile[];
 }
 
 export interface PdfDocMeta {
@@ -100,6 +121,9 @@ export interface PdfDocMeta {
   fileHash: string;
   numPages: number;
   title?: string;
+  docType?: DocumentType;
+  mainTexFile?: string;
+  sourceFileCount?: number;
 }
 
 export interface PageDimensions {

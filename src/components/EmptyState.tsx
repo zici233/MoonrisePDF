@@ -1,21 +1,28 @@
 import React, { useState } from "react";
-import { Upload, Languages, Sparkles, Zap } from "lucide-react";
+import { Upload, Languages, Sparkles, Zap, FolderInput } from "lucide-react";
+import { isSupportedLatexFileName } from "../lib/archiveExtract";
 
 interface EmptyStateProps {
   onOpenFile: () => void;
-  onDropPdf: (file: File) => void;
+  onOpenLatexFolder: () => void;
+  onDropFile: (file: File) => void;
 }
 
-export const EmptyState: React.FC<EmptyStateProps> = ({ onOpenFile, onDropPdf }) => {
+export const EmptyState: React.FC<EmptyStateProps> = ({
+  onOpenFile,
+  onOpenLatexFolder,
+  onDropFile,
+}) => {
   const [dragging, setDragging] = useState(false);
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragging(false);
-    const file = Array.from(e.dataTransfer.files).find((f) =>
-      f.name.toLowerCase().endsWith(".pdf")
-    );
-    if (file) onDropPdf(file);
+    const file = Array.from(e.dataTransfer.files).find((f) => {
+      const low = f.name.toLowerCase();
+      return low.endsWith(".pdf") || isSupportedLatexFileName(low);
+    });
+    if (file) onDropFile(file);
   };
 
   return (
@@ -45,16 +52,30 @@ export const EmptyState: React.FC<EmptyStateProps> = ({ onOpenFile, onDropPdf })
         />
         <h1 className="text-xl font-semibold tracking-tight mb-2">MoonrisePDF</h1>
         <p className="text-sm opacity-65 mb-6 leading-relaxed">
-          简约高效的学术 PDF 阅读器。将 PDF 文献拖放到此处，或点击下方按钮立即打开。
+          简约高效的学术论文阅读器。拖放 <strong>PDF</strong> 或 <strong>LaTeX 源码</strong>（.tex / .zip / .tar.gz）到此处，或点击下方按钮打开。
         </p>
 
-        <button
-          type="button"
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition-colors cursor-pointer"
-        >
-          <Upload className="w-4 h-4" />
-          选择本地 PDF 文件
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition-colors cursor-pointer"
+          >
+            <Upload className="w-4 h-4" />
+            选择 PDF / LaTeX 文件
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenLatexFolder();
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-sm font-medium transition-colors cursor-pointer hover:bg-slate-200/50 dark:hover:bg-slate-700/50"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <FolderInput className="w-4 h-4 text-emerald-500" />
+            导入 LaTeX 文件夹
+          </button>
+        </div>
       </div>
 
       <div className="mt-10 grid grid-cols-3 gap-6 max-w-2xl text-xs opacity-75">
